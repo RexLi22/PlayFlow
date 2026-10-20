@@ -1,0 +1,11 @@
+.idea/
+.run/
+bin/
+*.exe
+*.test
+*.out
+*.log
+.env
+.env.*
+!.env.example
+/学习记录.md

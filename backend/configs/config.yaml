@@ -1,0 +1,9 @@
+server:
+  port: 8080
+
+database:
+  host: 127.0.0.1
+  port: 3307
+  user: feed_app
+  password: feed_dev_password
+  dbname: feed_video
