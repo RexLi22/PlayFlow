@@ -1,0 +1,92 @@
+package account
+
+import (
+	"context"
+	"errors"
+	"feed-video/internal/auth"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
+)
+
+var (
+	ErrInvalidAccount     = errors.New("invalid account")
+	ErrUsernameTaken      = errors.New("username already exists")
+	ErrInvalidCredentials = errors.New("invalid username or password")
+)
+
+type AccountService struct {
+	accountRepository *AccountRepo
+}
+
+func NewAccountService(repository *AccountRepo) *AccountService {
+	return &AccountService{accountRepository: repository}
+}
+
+func (as *AccountService) CreateAccount(ctx context.Context, account *Account) error {
+	if account == nil {
+		return fmt.Errorf("%w: account is required", ErrInvalidAccount)
+	}
+	account.Username = strings.TrimSpace(account.Username)
+	if account.Username == "" || utf8.RuneCountInString(account.Username) > 255 {
+		return fmt.Errorf("%w: username must contain 1 to 255 characters", ErrInvalidAccount)
+	}
+	if len(account.Password) == 0 || len(account.Password) > 72 {
+		return fmt.Errorf("%w: password must contain 1 to 72 bytes", ErrInvalidAccount)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(account.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+	account.Password = string(hash)
+
+	return as.accountRepository.CreateAccount(ctx, account)
+}
+
+func (as *AccountService) Login(ctx context.Context, username string, password string) (LoginResponse, error) {
+	username = strings.TrimSpace(username)
+	if username == "" || utf8.RuneCountInString(username) > 255 {
+		return LoginResponse{}, fmt.Errorf(
+			"%w: username must contain 1 to 255 characters",
+			ErrInvalidAccount)
+	}
+
+	if len(password) == 0 || len(password) > 72 {
+		return LoginResponse{}, fmt.Errorf(
+			"%w: password must contain 1 to 72 bytes",
+			ErrInvalidAccount,
+		)
+	}
+
+	account, err := as.accountRepository.FindByUsername(ctx, username)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return LoginResponse{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return LoginResponse{}, fmt.Errorf("find account: %w", err)
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(account.Password), []byte(password)); err != nil {
+		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+			return LoginResponse{}, ErrInvalidCredentials
+		}
+		return LoginResponse{}, fmt.Errorf("verify password: %w", err)
+	}
+
+	token, err := auth.GenerateToken(username, account.ID)
+	if err != nil {
+		return LoginResponse{}, fmt.Errorf("generate token: %w", err)
+	}
+
+	if err := as.accountRepository.Login(ctx, account.ID, token); err != nil {
+		return LoginResponse{}, fmt.Errorf("save login token: %w", err)
+	}
+	return LoginResponse{
+		Token:     token,
+		AccountID: account.ID,
+		Username:  username,
+	}, nil
+}

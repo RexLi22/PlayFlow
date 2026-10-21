@@ -1,0 +1,81 @@
+package account
+
+import (
+	"errors"
+	"log"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+)
+
+type AccountHandler struct {
+	accountService *AccountService
+}
+
+func NewAccountHandler(accountService *AccountService) *AccountHandler {
+	return &AccountHandler{accountService: accountService}
+}
+
+// Handler 负责把不同失败转换成 HTTP 响应
+
+func (h *AccountHandler) CreateAccount(c *gin.Context) {
+	var req CreateAccountRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
+		return
+	}
+
+	account := &Account{Username: req.Username, Password: req.Password}
+
+	if err := h.accountService.CreateAccount(c.Request.Context(), account); err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidAccount):
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": err.Error(),
+			})
+		case errors.Is(err, ErrUsernameTaken):
+			c.JSON(http.StatusConflict, gin.H{
+				"error": ErrUsernameTaken.Error(),
+			})
+		default:
+			log.Printf("create account failed: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"error": "internal server error",
+			})
+		}
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "account created"})
+}
+
+func (h *AccountHandler) Login(c *gin.Context) {
+	var req LoginRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "invalid JSON request",
+		})
+		return
+	}
+
+	response, err := h.accountService.Login(c.Request.Context(), req.Username, req.Password)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidAccount):
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": err.Error(),
+			})
+		case errors.Is(err, ErrInvalidCredentials):
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": ErrInvalidCredentials.Error(),
+			})
+		default:
+			log.Printf("login failed: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"error": "internal server error",
+			})
+		}
+		return
+	}
+
+	c.JSON(http.StatusOK, response)
+}

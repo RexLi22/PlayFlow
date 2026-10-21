@@ -1,6 +1,7 @@
 package db
 
 import (
+	"feed-video/internal/account"
 	"feed-video/internal/config"
 	"fmt"
 
@@ -27,4 +28,8 @@ func CloseDB(db *gorm.DB) error {
 		return err
 	}
 	return sqlDB.Close()
+}
+
+func AutoMigrate(db *gorm.DB) error {
+	return db.AutoMigrate(&account.Account{})
 }

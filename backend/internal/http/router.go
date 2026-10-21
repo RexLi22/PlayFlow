@@ -2,6 +2,8 @@ package http
 
 import (
 	"context"
+	"feed-video/internal/account"
+	"feed-video/internal/middleware/jwt"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -41,6 +43,23 @@ func SetRouter(database *gorm.DB) *gin.Engine {
 		c.JSON(200, gin.H{
 			"status":   "ready",
 			"database": "ok",
+		})
+	})
+
+	accountRepository := account.NewAccountRepo(database)
+	accountService := account.NewAccountService(accountRepository)
+	accountHandler := account.NewAccountHandler(accountService)
+
+	accountGroup := r.Group("/account")
+	accountGroup.POST("/register", accountHandler.CreateAccount)
+	accountGroup.POST("/login", accountHandler.Login)
+
+	protectedAccountGroup := accountGroup.Group("")
+	protectedAccountGroup.Use(jwt.JWTAuth(accountRepository))
+	protectedAccountGroup.GET("/me", func(c *gin.Context) {
+		c.JSON(200, gin.H{
+			"username":   c.GetString("username"),
+			"account_id": c.GetUint("accountID"),
 		})
 	})
 

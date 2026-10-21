@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"feed-video/internal/auth"
 	config2 "feed-video/internal/config"
 	"feed-video/internal/db"
 	"feed-video/internal/http"
@@ -8,6 +10,8 @@ import (
 	"log"
 	"os"
 	"strconv"
+
+	"github.com/joho/godotenv"
 )
 
 func main() {
@@ -18,6 +22,12 @@ func main() {
 }
 
 func run() error {
+	if err := godotenv.Load(".env"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("load .env: %w", err)
+	}
+	if err := auth.ValidateConfig(); err != nil {
+		return err
+	}
 	configPath := os.Getenv("CONFIG_PATH")
 	if configPath == "" {
 		configPath = "configs/config.yaml"
@@ -47,6 +57,10 @@ func run() error {
 		config.Database.Port,
 		config.Database.DBName,
 	)
+
+	if err := db.AutoMigrate(database); err != nil {
+		return fmt.Errorf("migrate database: %w", err)
+	}
 
 	r := http.SetRouter(database)
 	log.Printf("API starting on :%d", port)
