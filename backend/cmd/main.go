@@ -1,15 +1,18 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"feed-video/internal/auth"
 	config2 "feed-video/internal/config"
 	"feed-video/internal/db"
 	"feed-video/internal/http"
+	"feed-video/internal/middleware/redis"
 	"fmt"
 	"log"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/joho/godotenv"
 )
@@ -62,7 +65,38 @@ func run() error {
 		return fmt.Errorf("migrate database: %w", err)
 	}
 
-	r := http.SetRouter(database)
+	var cache *redis.Client
+	if config.Redis.Enabled {
+		cache = redis.NewFromConfig(config.Redis)
+		//创建一次启动检查使用的 Context
+		pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		pingErr := cache.Pong(pingCtx)
+		cancel()
+
+		if pingErr != nil {
+			if closeErr := cache.Close(); closeErr != nil {
+				log.Printf("close unavailable Redis client: %v", closeErr)
+			}
+			log.Printf("Redis unavailable; continuing without cache: %v", pingErr)
+			cache = nil
+		} else {
+			defer func() {
+				if closeErr := cache.Close(); closeErr != nil {
+					log.Printf("close Redis client: %v", closeErr)
+				}
+			}()
+			log.Printf(
+				"Redis connected: %s:%d/%d",
+				config.Redis.Host,
+				config.Redis.Port,
+				config.Redis.DB,
+			)
+		}
+	} else {
+		log.Println("Redis disabled by config")
+	}
+
+	r := http.SetRouter(database, cache)
 	log.Printf("API starting on :%d", port)
 	//strconv.Itoa将整数（Integer）转换成字符串（String）
 	addr := ":" + strconv.Itoa(port)

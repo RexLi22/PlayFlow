@@ -4,13 +4,14 @@ import (
 	"context"
 	"feed-video/internal/account"
 	"feed-video/internal/middleware/jwt"
+	redis2 "feed-video/internal/middleware/redis"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
-func SetRouter(database *gorm.DB) *gin.Engine {
+func SetRouter(database *gorm.DB, cache *redis2.Client) *gin.Engine {
 	r := gin.Default()
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok"})
@@ -47,7 +48,7 @@ func SetRouter(database *gorm.DB) *gin.Engine {
 	})
 
 	accountRepository := account.NewAccountRepo(database)
-	accountService := account.NewAccountService(accountRepository)
+	accountService := account.NewAccountService(accountRepository, cache)
 	accountHandler := account.NewAccountHandler(accountService)
 
 	accountGroup := r.Group("/account")
@@ -55,13 +56,15 @@ func SetRouter(database *gorm.DB) *gin.Engine {
 	accountGroup.POST("/login", accountHandler.Login)
 
 	protectedAccountGroup := accountGroup.Group("")
-	protectedAccountGroup.Use(jwt.JWTAuth(accountRepository))
+	protectedAccountGroup.Use(jwt.JWTAuth(accountRepository, cache))
 	protectedAccountGroup.GET("/me", func(c *gin.Context) {
 		c.JSON(200, gin.H{
 			"username":   c.GetString("username"),
 			"account_id": c.GetUint("accountID"),
+			"authSource": c.GetString("authSource"),
 		})
 	})
+	protectedAccountGroup.POST("/logout", accountHandler.Logout)
 
 	return r
 }

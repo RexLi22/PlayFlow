@@ -1,18 +1,21 @@
 package jwt
 
 import (
+	"context"
 	"errors"
 	"feed-video/internal/account"
 	"feed-video/internal/auth"
+	redis2 "feed-video/internal/middleware/redis"
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
-func JWTAuth(repo *account.AccountRepo) gin.HandlerFunc {
+func JWTAuth(repo *account.AccountRepo, cache *redis2.Client) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		//strings.Fields 按任意空白字符分割
 		parts := strings.Fields(c.GetHeader("Authorization"))
@@ -39,6 +42,23 @@ func JWTAuth(repo *account.AccountRepo) gin.HandlerFunc {
 			return
 		}
 
+		if cache != nil {
+			cacheCtx, cancel := context.WithTimeout(c.Request.Context(), 50*time.Millisecond)
+			cacheToken, cacheErr := cache.GetBytes(cacheCtx, cache.Key("account:%d", claims.AccountID))
+			cancel()
+			if cacheErr == nil && string(cacheToken) == tokenString {
+				c.Set("username", claims.Username)
+				c.Set("accountID", claims.AccountID)
+				c.Set("accessToken", tokenString)
+				c.Set("authSource", "redis")
+				c.Next()
+				return
+			}
+			if cacheErr != nil && !redis2.IsMiss(cacheErr) {
+				log.Printf("read login cache: %v", cacheErr)
+			}
+		}
+
 		accountInfo, err := repo.FindByID(c.Request.Context(), claims.AccountID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
@@ -53,7 +73,6 @@ func JWTAuth(repo *account.AccountRepo) gin.HandlerFunc {
 			})
 			return
 		}
-
 		if accountInfo.Token == "" || accountInfo.Token != tokenString {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"error": "token has been revoked",
@@ -61,8 +80,24 @@ func JWTAuth(repo *account.AccountRepo) gin.HandlerFunc {
 			return
 		}
 
+		if cache != nil {
+			cacheCtx, cancel := context.WithTimeout(c.Request.Context(), 50*time.Millisecond)
+			cacheErr := cache.SetBytes(
+				cacheCtx,
+				cache.Key("account:%d", accountInfo.ID),
+				[]byte(accountInfo.Token),
+				account.LoginStateCacheTTL,
+			)
+			cancel()
+			if cacheErr != nil {
+				log.Printf("refill login cache: %v", cacheErr)
+			}
+		}
+
 		c.Set("username", accountInfo.Username)
 		c.Set("accountID", accountInfo.ID)
+		c.Set("accessToken", tokenString)
+		c.Set("authSource", "mysql")
 		c.Next()
 	}
 }

@@ -72,7 +72,7 @@ func ParseToken(tokenString string) (*Claims, error) {
 		jwt.WithExpirationRequired(),
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
 	if token == nil || !token.Valid || claims.AccountID == 0 {
 		return nil, ErrInvalidToken

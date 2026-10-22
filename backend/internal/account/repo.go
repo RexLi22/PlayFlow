@@ -56,3 +56,15 @@ func (repo *AccountRepo) FindByID(ctx context.Context, id uint) (*Account, error
 	}
 	return &account, nil
 }
+
+func (repo *AccountRepo) Logout(ctx context.Context, id uint, token string) error {
+	result := repo.db.WithContext(ctx).Model(&Account{}).Where("id= ? AND CAST(token AS BINARY) = ?", id, token).Update("token", "")
+	if result.Error != nil {
+		return result.Error
+	}
+	//操作执行了，但没有匹配到当前登录状态，例如 Token 已被替换
+	if result.RowsAffected == 0 {
+		return ErrLoginStateChanged
+	}
+	return nil
+}

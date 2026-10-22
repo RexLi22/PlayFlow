@@ -7,3 +7,10 @@ database:
   user: feed_app
   password: feed_dev_password
   dbname: feed_video
+
+redis:
+  enabled: true
+  host: 127.0.0.1
+  port: 6380
+  password: feed_redis_password
+  db: 0

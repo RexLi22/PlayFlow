@@ -11,6 +11,7 @@ import (
 type Config struct {
 	Server   ServerConfig   `yaml:"server"`
 	Database DatabaseConfig `yaml:"database"`
+	Redis    RedisConfig    `yaml:"redis"`
 }
 
 type ServerConfig struct {
@@ -23,6 +24,14 @@ type DatabaseConfig struct {
 	User     string `yaml:"user"`
 	Password string `yaml:"password"`
 	DBName   string `yaml:"dbname"`
+}
+
+type RedisConfig struct {
+	Enabled  bool   `yaml:"enabled"`
+	Host     string `yaml:"host"`
+	Port     int    `yaml:"port"`
+	Password string `yaml:"password"`
+	DB       int    `yaml:"db"`
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -56,5 +65,20 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("database.port must be between 1 and 65535, got %d", config.Database.Port)
 	}
 
+	if config.Redis.Enabled {
+		if config.Redis.Host == "" {
+			return Config{}, fmt.Errorf("redis.host is required when redis is enabled")
+		}
+		if config.Redis.Port < 1 || config.Redis.Port > 65535 {
+			return Config{}, fmt.Errorf(
+				"redis.port must be between 1 and 65535, got %d",
+				config.Redis.Port,
+			)
+		}
+		if config.Redis.DB < 0 {
+			return Config{}, fmt.Errorf("redis.db must not be negative")
+
+		}
+	}
 	return config, nil
 }

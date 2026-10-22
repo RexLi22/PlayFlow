@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"feed-video/internal/auth"
+	redis2 "feed-video/internal/middleware/redis"
 	"fmt"
+	"log"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
@@ -16,14 +19,18 @@ var (
 	ErrInvalidAccount     = errors.New("invalid account")
 	ErrUsernameTaken      = errors.New("username already exists")
 	ErrInvalidCredentials = errors.New("invalid username or password")
+	ErrLoginStateChanged  = errors.New("login state has changed")
 )
+
+const LoginStateCacheTTL = 30 * time.Second
 
 type AccountService struct {
 	accountRepository *AccountRepo
+	cache             *redis2.Client
 }
 
-func NewAccountService(repository *AccountRepo) *AccountService {
-	return &AccountService{accountRepository: repository}
+func NewAccountService(repository *AccountRepo, cache *redis2.Client) *AccountService {
+	return &AccountService{accountRepository: repository, cache: cache}
 }
 
 func (as *AccountService) CreateAccount(ctx context.Context, account *Account) error {
@@ -76,7 +83,7 @@ func (as *AccountService) Login(ctx context.Context, username string, password s
 		return LoginResponse{}, fmt.Errorf("verify password: %w", err)
 	}
 
-	token, err := auth.GenerateToken(username, account.ID)
+	token, err := auth.GenerateToken(account.Username, account.ID)
 	if err != nil {
 		return LoginResponse{}, fmt.Errorf("generate token: %w", err)
 	}
@@ -84,9 +91,42 @@ func (as *AccountService) Login(ctx context.Context, username string, password s
 	if err := as.accountRepository.Login(ctx, account.ID, token); err != nil {
 		return LoginResponse{}, fmt.Errorf("save login token: %w", err)
 	}
+	//顺序必须是 DB 成功后再写缓存。否则可能出现数据库保存失败，但缓存已经允许这个 Token 通过的情况
+	if as.cache != nil {
+		cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		cacheErr := as.cache.SetBytes(cacheCtx,
+			as.cache.Key("account:%d", account.ID),
+			[]byte(token),
+			LoginStateCacheTTL)
+		cancel()
+
+		if cacheErr != nil {
+			log.Printf("write login cache: %v", cacheErr)
+		}
+	}
+
 	return LoginResponse{
 		Token:     token,
 		AccountID: account.ID,
-		Username:  username,
+		Username:  account.Username,
 	}, nil
+}
+
+func (as *AccountService) Logout(ctx context.Context, token string, accountID uint) error {
+	if accountID == 0 || token == "" {
+		return ErrLoginStateChanged
+	}
+	if err := as.accountRepository.Logout(ctx, accountID, token); err != nil {
+		return fmt.Errorf("clear login state: %w", err)
+	}
+
+	if as.cache != nil {
+		cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		cacheErr := as.cache.Del(cacheCtx, as.cache.Key("account:%d", accountID))
+		cancel()
+		if cacheErr != nil {
+			log.Printf("delete login cache after logout: %v", cacheErr)
+		}
+	}
+	return nil
 }

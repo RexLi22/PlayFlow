@@ -79,3 +79,31 @@ func (h *AccountHandler) Login(c *gin.Context) {
 
 	c.JSON(http.StatusOK, response)
 }
+
+func (h *AccountHandler) Logout(c *gin.Context) {
+	accountID := c.GetUint("accountID")
+	tokenString := c.GetString("accessToken")
+	if accountID == 0 || tokenString == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"error": "missing authenticated identity",
+		})
+		return
+	}
+
+	if err := h.accountService.Logout(c, tokenString, accountID); err != nil {
+		switch {
+		case errors.Is(err, ErrLoginStateChanged):
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": "token has been revoked",
+			})
+		default:
+			log.Printf("logout failed: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"error": "internal server error",
+			})
+		}
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "account logged out"})
+}
