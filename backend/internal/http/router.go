@@ -5,6 +5,7 @@ import (
 	"feed-video/internal/account"
 	"feed-video/internal/middleware/jwt"
 	redis2 "feed-video/internal/middleware/redis"
+	"feed-video/internal/video"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -13,6 +14,11 @@ import (
 
 func SetRouter(database *gorm.DB, cache *redis2.Client) *gin.Engine {
 	r := gin.Default()
+	//设置 multipart 文件解析的内存阈值
+	r.MaxMultipartMemory = 8 << 20
+	//把 /static 映射到上传根目录，让保存的文件能够通过 HTTP 访问
+	r.Static("/static", video.UploadRoot)
+
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok"})
 	})
@@ -66,6 +72,16 @@ func SetRouter(database *gorm.DB, cache *redis2.Client) *gin.Engine {
 		})
 	})
 	protectedAccountGroup.POST("/logout", accountHandler.Logout)
+
+	videoRepository := video.NewVideoRepo(database)
+	videoService := video.NewVideoService(videoRepository)
+	videoHandler := video.NewVideoHandler(videoService)
+
+	videoGroup := r.Group("/video")
+	videoGroup.Use(jwt.JWTAuth(accountRepository, cache))
+	videoGroup.POST("/uploadVideo", videoHandler.UploadVideo)
+	videoGroup.POST("/uploadCover", videoHandler.UploadCover)
+	videoGroup.POST("/publish", videoHandler.PublishVideo)
 
 	return r
 }

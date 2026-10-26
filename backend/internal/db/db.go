@@ -3,6 +3,7 @@ package db
 import (
 	"feed-video/internal/account"
 	"feed-video/internal/config"
+	"feed-video/internal/video"
 	"fmt"
 
 	"gorm.io/driver/mysql"
@@ -31,5 +32,5 @@ func CloseDB(db *gorm.DB) error {
 }
 
 func AutoMigrate(db *gorm.DB) error {
-	return db.AutoMigrate(&account.Account{})
+	return db.AutoMigrate(&account.Account{}, &video.Video{})
 }
