@@ -54,6 +54,7 @@ func SetRouter(database *gorm.DB, cache *redis2.Client) *gin.Engine {
 	accountGroup := r.Group("/account")
 	accountGroup.POST("/register", accountHandler.CreateAccount)
 	accountGroup.POST("/login", accountHandler.Login)
+	accountGroup.POST("/refresh", accountHandler.Refresh)
 
 	protectedAccountGroup := accountGroup.Group("")
 	protectedAccountGroup.Use(jwt.JWTAuth(accountRepository, cache))

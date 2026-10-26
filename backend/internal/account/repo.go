@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
@@ -38,8 +39,16 @@ func (repo *AccountRepo) FindByUsername(ctx context.Context, username string) (*
 	return &account, nil
 }
 
-func (repo *AccountRepo) Login(ctx context.Context, id uint, token string) error {
-	result := repo.db.WithContext(ctx).Model(&Account{}).Where("id=?", id).Update("token", token)
+func (repo *AccountRepo) Login(
+	ctx context.Context, id uint, token, refreshHash string, refreshExpiresAt time.Time,
+) error {
+	result := repo.db.WithContext(ctx).Model(&Account{}).
+		Where("id = ?", id).
+		Updates(map[string]interface{}{
+			"token":              token,
+			"refresh_token_hash": refreshHash,
+			"refresh_expires_at": refreshExpiresAt,
+		})
 	if result.Error != nil {
 		return result.Error
 	}
@@ -58,13 +67,43 @@ func (repo *AccountRepo) FindByID(ctx context.Context, id uint) (*Account, error
 }
 
 func (repo *AccountRepo) Logout(ctx context.Context, id uint, token string) error {
-	result := repo.db.WithContext(ctx).Model(&Account{}).Where("id= ? AND CAST(token AS BINARY) = ?", id, token).Update("token", "")
+	result := repo.db.WithContext(ctx).Model(&Account{}).
+		Where("id = ? AND CAST(token AS BINARY) = ?", id, token).
+		Updates(map[string]interface{}{
+			"token":              "",
+			"refresh_token_hash": "",
+			"refresh_expires_at": nil,
+		})
 	if result.Error != nil {
 		return result.Error
 	}
-	//操作执行了，但没有匹配到当前登录状态，例如 Token 已被替换
 	if result.RowsAffected == 0 {
 		return ErrLoginStateChanged
+	}
+	return nil
+}
+
+func (repo *AccountRepo) FindByRefreshTokenHash(ctx context.Context, hash string) (*Account, error) {
+	var account Account
+	if err := repo.db.WithContext(ctx).
+		Where("refresh_token_hash = ?", hash).First(&account).Error; err != nil {
+		return nil, err
+	}
+	return &account, nil
+}
+
+func (repo *AccountRepo) UpdateAccessTokenByRefresh(
+	ctx context.Context, id uint, refreshHash, token string,
+) error {
+	result := repo.db.WithContext(ctx).Model(&Account{}).
+		Where("id = ? AND refresh_token_hash = ? AND refresh_expires_at > ?",
+			id, refreshHash, time.Now()).
+		Update("token", token)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrInvalidRefreshToken
 	}
 	return nil
 }

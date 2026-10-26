@@ -2,6 +2,7 @@ package account
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"feed-video/internal/auth"
 	redis2 "feed-video/internal/middleware/redis"
@@ -16,10 +17,12 @@ import (
 )
 
 var (
-	ErrInvalidAccount     = errors.New("invalid account")
-	ErrUsernameTaken      = errors.New("username already exists")
-	ErrInvalidCredentials = errors.New("invalid username or password")
-	ErrLoginStateChanged  = errors.New("login state has changed")
+	ErrInvalidAccount         = errors.New("invalid account")
+	ErrUsernameTaken          = errors.New("username already exists")
+	ErrInvalidCredentials     = errors.New("invalid username or password")
+	ErrLoginStateChanged      = errors.New("login state has changed")
+	ErrInvalidRefreshToken    = errors.New("invalid or expired refresh token")
+	ErrAuthStorageUnavailable = errors.New("authentication storage unavailable")
 )
 
 const LoginStateCacheTTL = 30 * time.Second
@@ -88,27 +91,24 @@ func (as *AccountService) Login(ctx context.Context, username string, password s
 		return LoginResponse{}, fmt.Errorf("generate token: %w", err)
 	}
 
-	if err := as.accountRepository.Login(ctx, account.ID, token); err != nil {
+	refreshToken, err := auth.GenerateRefreshToken()
+	if err != nil {
+		return LoginResponse{}, err
+	}
+	refreshHash := auth.HashRefreshToken(refreshToken)
+	refreshExpiresAt := time.Now().Add(auth.RefreshTokenTTL)
+
+	if err := as.accountRepository.Login(ctx, account.ID, token, refreshHash, refreshExpiresAt); err != nil {
 		return LoginResponse{}, fmt.Errorf("save login token: %w", err)
 	}
 	//顺序必须是 DB 成功后再写缓存。否则可能出现数据库保存失败，但缓存已经允许这个 Token 通过的情况
-	if as.cache != nil {
-		cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-		cacheErr := as.cache.SetBytes(cacheCtx,
-			as.cache.Key("account:%d", account.ID),
-			[]byte(token),
-			LoginStateCacheTTL)
-		cancel()
-
-		if cacheErr != nil {
-			log.Printf("write login cache: %v", cacheErr)
-		}
-	}
+	as.cacheAccessToken(ctx, account.ID, token)
 
 	return LoginResponse{
-		Token:     token,
-		AccountID: account.ID,
-		Username:  account.Username,
+		Token:        token,
+		RefreshToken: refreshToken,
+		AccountID:    account.ID,
+		Username:     account.Username,
 	}, nil
 }
 
@@ -129,4 +129,55 @@ func (as *AccountService) Logout(ctx context.Context, token string, accountID ui
 		}
 	}
 	return nil
+}
+
+func (as *AccountService) cacheAccessToken(ctx context.Context, accountID uint, token string) {
+	if as.cache == nil {
+		return
+	}
+	cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	cacheErr := as.cache.SetBytes(cacheCtx, as.cache.Key("account:%d", accountID),
+		[]byte(token), LoginStateCacheTTL)
+	cancel()
+	if cacheErr != nil {
+		log.Printf("write login cache: %v", cacheErr)
+	}
+}
+
+func (as *AccountService) RefreshAccessToken(ctx context.Context, refreshToken string) (LoginResponse, error) {
+	if len(refreshToken) != 64 {
+		return LoginResponse{}, ErrInvalidRefreshToken
+	}
+	if _, err := hex.DecodeString(refreshToken); err != nil {
+		return LoginResponse{}, ErrInvalidRefreshToken
+	}
+	refreshHash := auth.HashRefreshToken(refreshToken)
+	account, err := as.accountRepository.FindByRefreshTokenHash(ctx, refreshHash)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return LoginResponse{}, ErrInvalidRefreshToken
+	}
+	if err != nil {
+		return LoginResponse{}, fmt.Errorf("%w: %v", ErrAuthStorageUnavailable, err)
+	}
+	if account.RefreshExpiresAt == nil || !time.Now().Before(*account.RefreshExpiresAt) {
+		return LoginResponse{}, ErrInvalidRefreshToken
+	}
+
+	token, err := auth.GenerateToken(account.Username, account.ID)
+	if err != nil {
+		return LoginResponse{}, fmt.Errorf("generate refreshed token: %w", err)
+	}
+	if err := as.accountRepository.UpdateAccessTokenByRefresh(ctx, account.ID, refreshHash, token); err != nil {
+		if errors.Is(err, ErrInvalidRefreshToken) {
+			return LoginResponse{}, ErrInvalidRefreshToken
+		}
+		return LoginResponse{}, fmt.Errorf("%w: %v", ErrAuthStorageUnavailable, err)
+	}
+	as.cacheAccessToken(ctx, account.ID, token)
+	return LoginResponse{
+		Token:        token,
+		RefreshToken: refreshToken,
+		AccountID:    account.ID,
+		Username:     account.Username,
+	}, nil
 }

@@ -90,7 +90,7 @@ func (h *AccountHandler) Logout(c *gin.Context) {
 		return
 	}
 
-	if err := h.accountService.Logout(c, tokenString, accountID); err != nil {
+	if err := h.accountService.Logout(c.Request.Context(), tokenString, accountID); err != nil {
 		switch {
 		case errors.Is(err, ErrLoginStateChanged):
 			c.JSON(http.StatusUnauthorized, gin.H{
@@ -106,4 +106,28 @@ func (h *AccountHandler) Logout(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "account logged out"})
+}
+
+func (h *AccountHandler) Refresh(c *gin.Context) {
+	var req RefreshRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid refresh request"})
+		return
+	}
+
+	response, err := h.accountService.RefreshAccessToken(c.Request.Context(), req.RefreshToken)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidRefreshToken):
+			c.JSON(http.StatusUnauthorized, gin.H{"error": ErrInvalidRefreshToken.Error()})
+		case errors.Is(err, ErrAuthStorageUnavailable):
+			log.Printf("refresh storage failed: %v", err)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "authentication storage unavailable"})
+		default:
+			log.Printf("refresh failed: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		}
+		return
+	}
+	c.JSON(http.StatusOK, response)
 }
