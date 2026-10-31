@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"feed-video/internal/account"
+	"feed-video/internal/feed"
 	"feed-video/internal/middleware/jwt"
 	redis2 "feed-video/internal/middleware/redis"
 	"feed-video/internal/video"
@@ -78,10 +79,20 @@ func SetRouter(database *gorm.DB, cache *redis2.Client) *gin.Engine {
 	videoHandler := video.NewVideoHandler(videoService)
 
 	videoGroup := r.Group("/video")
-	videoGroup.Use(jwt.JWTAuth(accountRepository, cache))
-	videoGroup.POST("/uploadVideo", videoHandler.UploadVideo)
-	videoGroup.POST("/uploadCover", videoHandler.UploadCover)
-	videoGroup.POST("/publish", videoHandler.PublishVideo)
+	videoGroup.POST("/getDetail", videoHandler.GetVideoDetail)
+
+	protectedVideoGroup := videoGroup.Group("")
+	protectedVideoGroup.Use(jwt.JWTAuth(accountRepository, cache))
+	protectedVideoGroup.POST("/uploadVideo", videoHandler.UploadVideo)
+	protectedVideoGroup.POST("/uploadCover", videoHandler.UploadCover)
+	protectedVideoGroup.POST("/publish", videoHandler.PublishVideo)
+
+	feedRepository := feed.NewFeedRepo(database)
+	feedService := feed.NewFeedService(feedRepository)
+	feedHandler := feed.NewFeedHandler(feedService)
+
+	feedGroup := r.Group("/feed")
+	feedGroup.POST("/listLatest", feedHandler.ListLatest)
 
 	return r
 }

@@ -21,3 +21,7 @@ type PublishVideoRequest struct {
 	PlayURL     string `json:"play_url"`
 	CoverURL    string `json:"cover_url"`
 }
+
+type GetVideoDetailRequest struct {
+	ID uint `json:"id"`
+}

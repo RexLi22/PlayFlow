@@ -1,0 +1,44 @@
+package feed
+
+import (
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+type FeedHandler struct {
+	service *FeedService
+}
+
+func NewFeedHandler(fs *FeedService) *FeedHandler {
+	return &FeedHandler{service: fs}
+}
+
+func (fh *FeedHandler) ListLatest(c *gin.Context) {
+	var req ListLatestRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
+		return
+	}
+
+	limit := req.Limit
+	if limit <= 0 || limit > MaxFeedLimit {
+		limit = DefaultFeedLimit
+	}
+
+	var latestBefore time.Time
+	if req.LatestTime > 0 {
+		latestBefore = time.UnixMilli(req.LatestTime)
+	}
+
+	resp, err := fh.service.ListLatest(c.Request.Context(), limit, latestBefore)
+	if err != nil {
+		log.Printf("list latest feed failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list latest feed"})
+		return
+	}
+
+	c.JSON(http.StatusOK, resp)
+}

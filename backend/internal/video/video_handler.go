@@ -237,3 +237,29 @@ func (vh *VideoHandler) PublishVideo(c *gin.Context) {
 
 	c.JSON(http.StatusOK, video)
 }
+
+func (vh *VideoHandler) GetVideoDetail(c *gin.Context) {
+	var req GetVideoDetailRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
+		return
+	}
+
+	video, err := vh.service.GetDetail(c.Request.Context(), req.ID)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidVideo):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		case errors.Is(err, ErrVideoNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "video not found"})
+		default:
+			log.Printf("get video detail failed: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"error": "failed to get video detail",
+			})
+		}
+		return
+	}
+
+	c.JSON(http.StatusOK, video)
+}

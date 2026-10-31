@@ -70,3 +70,13 @@ func (vs *VideoService) Publish(
 
 	return vs.repo.CreateVideo(ctx, video)
 }
+
+func (vs *VideoService) GetDetail(
+	ctx context.Context,
+	id uint,
+) (*Video, error) {
+	if id == 0 {
+		return nil, fmt.Errorf("%w: id is required", ErrInvalidVideo)
+	}
+	return vs.repo.GetVideoByID(ctx, id)
+}
