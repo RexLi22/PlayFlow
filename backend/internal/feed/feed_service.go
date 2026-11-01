@@ -2,14 +2,17 @@ package feed
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"time"
 
 	redis2 "feed-video/internal/middleware/redis"
 	"feed-video/internal/video"
 
+	gocache "github.com/patrickmn/go-cache"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -18,17 +21,24 @@ const (
 	MaxFeedLimit     = 50
 
 	timelineRebuildSize = 1000 // 重建时回填的条数，与时间线截断阈值一致
+
+	// 实体缓存：L1 进程内 5 秒，L2 Redis 1 小时
+	entityLocalTTL = 5 * time.Second
+	entityRedisTTL = time.Hour
 )
 
 type FeedService struct {
 	repo  *FeedRepo
 	cache *redis2.Client
+	// L1：进程内缓存，避免同一进程内对同一批视频反复走 Redis + JSON 解析
+	localCache *gocache.Cache
 	//singleflight 的作用是：同一时刻、同一个 key 的并发调用，只让一个真正执行，其他等它的结果
 	group singleflight.Group
 }
 
-func NewFeedService(repo *FeedRepo, cache *redis2.Client, group singleflight.Group) *FeedService {
-	return &FeedService{repo: repo, cache: cache, group: group}
+func NewFeedService(repo *FeedRepo, cache *redis2.Client) *FeedService {
+	//gocache.New(entityLocalTTL, entityLocalTTL)第一个参数是默认过期时间，第二个是后台清理过期项的间隔
+	return &FeedService{repo: repo, cache: cache, localCache: gocache.New(entityLocalTTL, entityLocalTTL)}
 }
 
 func (fs *FeedService) ListLatest(
@@ -50,16 +60,17 @@ func (fs *FeedService) listPage(
 	latestBefore time.Time,
 ) ([]*video.Video, bool, error) {
 	if fs.cache != nil {
-		ids, err := fs.timelineIDs(ctx, limit+1, latestBefore)
+		rawIDs, err := fs.timelineIDs(ctx, limit+1, latestBefore)
+		ids := timelineIDsToUint(rawIDs)
 		switch {
 		case err != nil:
 			log.Printf("read timeline failed, fallback to mysql: %v", err)
 		case len(ids) > limit:
-			videos, err := fs.repo.GetByIDs(ctx, ids[:limit])
+			videos, err := fs.videosByIDs(ctx, ids[:limit])
 			if err != nil {
 				return nil, false, err
 			}
-			return orderByIDs(videos, ids[:limit]), true, nil
+			return videos, true, nil
 		case len(ids) > 0:
 			return fs.stitchCold(ctx, ids, limit, latestBefore)
 		case latestBefore.IsZero():
@@ -91,16 +102,15 @@ func (fs *FeedService) timelineIDs(
 // stitchCold 把时间线的热区数据与 MySQL 的冷区数据拼成一页。
 func (fs *FeedService) stitchCold(
 	ctx context.Context,
-	ids []string,
+	ids []uint,
 	limit int,
 	latestBefore time.Time,
 ) ([]*video.Video, bool, error) {
-	fetched, err := fs.repo.GetByIDs(ctx, ids)
+	hot, err := fs.videosByIDs(ctx, ids)
 	if err != nil {
 		return nil, false, err
 	}
 
-	hot := orderByIDs(fetched, ids)
 	if len(hot) == 0 {
 		// 时间线里的 id 在库里都不存在（视频被删），当作时间线不可用
 		return fs.coldPage(ctx, limit+1, latestBefore, limit)
@@ -177,25 +187,15 @@ func timelineMaxScore(latestBefore time.Time) string {
 	return strconv.FormatInt(latestBefore.UnixMilli()-1, 10)
 }
 
-func orderByIDs(videos []*video.Video, ids []string) []*video.Video {
-	byID := make(map[uint]*video.Video, len(videos))
-	for _, v := range videos {
-		byID[v.ID] = v
-	}
-
-	ordered := make([]*video.Video, 0, len(ids))
-	for _, raw := range ids {
-		id, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil {
-			continue
+// timelineIDsToUint 把时间线里的字符串 id 解析成 uint；解析失败的条目直接跳过。
+func timelineIDsToUint(rawIDs []string) []uint {
+	ids := make([]uint, 0, len(rawIDs))
+	for _, raw := range rawIDs {
+		if id, err := strconv.ParseUint(raw, 10, 64); err == nil {
+			ids = append(ids, uint(id))
 		}
-		v, ok := byID[uint(id)]
-		if !ok {
-			continue
-		}
-		ordered = append(ordered, v)
 	}
-	return ordered
+	return ids
 }
 
 func buildListLatestResponse(
@@ -230,4 +230,136 @@ func buildListLatestResponse(
 		NextTime:  nextTime,
 		HasMore:   hasMore,
 	}
+}
+
+// videosByIDs 按给定 id 的顺序返回视频；顺序与 ids 一致，查不到的 id 直接跳过。
+// 读取顺序：L1 进程内缓存 → L2 Redis 批量 → L3 MySQL。
+func (fs *FeedService) videosByIDs(ctx context.Context, ids []uint) ([]*video.Video, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	found := make(map[uint]*video.Video, len(ids))
+	missed := make([]uint, 0, len(ids))
+
+	// L1：进程内缓存
+	for _, id := range ids {
+		if cached, ok := fs.localCache.Get(entityLocalKey(id)); ok {
+			if v, ok := cached.(video.Video); ok {
+				found[id] = &v
+				continue
+			}
+		}
+		missed = append(missed, id)
+	}
+
+	// L2：Redis 批量取
+	if len(missed) > 0 && fs.cache != nil {
+		keys := make([]string, len(missed))
+		for i, id := range missed {
+			keys[i] = fs.cache.Key("video:entity:%d", id)
+		}
+
+		cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		values, err := fs.cache.MGetBytes(cacheCtx, keys...)
+		cancel()
+
+		if err != nil {
+			log.Printf("read video entity cache failed, fallback to mysql: %v", err)
+		} else {
+			stillMissed := make([]uint, 0, len(missed))
+			for i, raw := range values {
+				id := missed[i]
+
+				var v video.Video
+				if raw == nil {
+					stillMissed = append(stillMissed, id)
+					continue
+				}
+				if err := json.Unmarshal(raw, &v); err != nil {
+					log.Printf("drop invalid video entity cache: id=%d err=%v", id, err)
+					stillMissed = append(stillMissed, id)
+					continue
+				}
+
+				found[id] = &v
+				fs.localCache.Set(entityLocalKey(id), v, entityLocalTTL)
+			}
+			missed = stillMissed
+		}
+	}
+
+	// L3：MySQL（一次 IN 查询，同批 id 的并发回源由 singleflight 合并）
+	if len(missed) > 0 {
+		loaded, err := fs.loadVideosFromMySQL(ctx, missed)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range loaded {
+			found[v.ID] = v
+		}
+	}
+
+	ordered := make([]*video.Video, 0, len(ids))
+	for _, id := range ids {
+		if v, ok := found[id]; ok {
+			ordered = append(ordered, v)
+		}
+	}
+	return ordered, nil
+}
+
+// loadVideosFromMySQL 回源 MySQL，并把结果回填 L1/L2。
+func (fs *FeedService) loadVideosFromMySQL(ctx context.Context, ids []uint) ([]*video.Video, error) {
+	v, err, _ := fs.group.Do(entityLoadKey(ids), func() (any, error) {
+		videos, err := fs.repo.GetByIDs(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, v := range videos {
+			snapshot := *v // 缓存里存值拷贝，避免和本次响应共享同一块内存
+			encoded, err := json.Marshal(snapshot)
+			if err != nil {
+				log.Printf("marshal video entity failed: id=%d err=%v", snapshot.ID, err)
+				continue
+			}
+			fs.localCache.Set(entityLocalKey(snapshot.ID), snapshot, entityLocalTTL)
+			fs.writeEntityCache(snapshot.ID, encoded)
+		}
+		return videos, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.([]*video.Video), nil
+}
+
+// writeEntityCache 回写 L2；失败只记日志，不影响本次响应。
+func (fs *FeedService) writeEntityCache(id uint, encoded []byte) {
+	if fs.cache == nil {
+		return
+	}
+
+	// 用独立 ctx：请求 ctx 此刻可能已被取消，但这份数据对后续请求仍然有用
+	setCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	if err := fs.cache.SetBytes(setCtx, fs.cache.Key("video:entity:%d", id), encoded, entityRedisTTL); err != nil {
+		log.Printf("write video entity cache failed: id=%d err=%v", id, err)
+	}
+}
+
+// entityLoadKey 让“同一批 id”的并发回源合并；ids 顺序来自时间线，同一页的并发请求顺序一致。
+func entityLoadKey(ids []uint) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatUint(uint64(id), 10)
+	}
+	return "entity-load:" + strings.Join(parts, ",")
+}
+
+// entityLocalKey 是 L1 的键；L1 不带 v1: 前缀，与 Redis 客户端解耦（Redis 禁用时 L1 仍可用）。
+func entityLocalKey(id uint) string {
+	return "video:entity:" + strconv.FormatUint(uint64(id), 10)
 }

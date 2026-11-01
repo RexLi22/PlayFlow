@@ -86,3 +86,25 @@ func (c *Client) ZRevRangeByScore(
 		Count: count,
 	}).Result()
 }
+
+// MGetBytes 一次取多个 key；返回切片与 keys 一一对应，未命中的位置为 nil。
+func (c *Client) MGetBytes(ctx context.Context, keys ...string) ([][]byte, error) {
+	if c == nil || c.rdb == nil {
+		return nil, errors.New("redis client not initialized")
+	}
+
+	values, err := c.rdb.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+
+	result := make([][]byte, len(values))
+	for i, value := range values {
+		str, ok := value.(string)
+		if !ok {
+			continue // nil（不存在）或非字符串，保持 nil 表示未命中
+		}
+		result[i] = []byte(str)
+	}
+	return result, nil
+}

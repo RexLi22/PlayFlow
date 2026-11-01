@@ -44,7 +44,7 @@ func (repo *FeedRepo) ListLatest(
 
 func (repo *FeedRepo) GetByIDs(
 	ctx context.Context,
-	ids []string,
+	ids []uint,
 ) ([]*video.Video, error) {
 	if len(ids) == 0 {
 		return nil, nil
