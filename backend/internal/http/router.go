@@ -88,7 +88,7 @@ func SetRouter(database *gorm.DB, cache *redis2.Client) *gin.Engine {
 	protectedVideoGroup.POST("/publish", videoHandler.PublishVideo)
 
 	feedRepository := feed.NewFeedRepo(database)
-	feedService := feed.NewFeedService(feedRepository)
+	feedService := feed.NewFeedService(feedRepository, cache)
 	feedHandler := feed.NewFeedHandler(feedService)
 
 	feedGroup := r.Group("/feed")

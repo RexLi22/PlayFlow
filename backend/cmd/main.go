@@ -132,6 +132,7 @@ func run() error {
 	}
 
 	worker.StartOutboxPoller(database, tmq)
+	worker.StartTimelineConsumer(cache, rmq, "video.timeline.update.queue")
 
 	r := http.SetRouter(database, cache)
 	log.Printf("API starting on :%d", port)

@@ -41,3 +41,21 @@ func (repo *FeedRepo) ListLatest(
 	}
 	return videos, nil
 }
+
+func (repo *FeedRepo) GetByIDs(
+	ctx context.Context,
+	ids []string,
+) ([]*video.Video, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	videos := make([]*video.Video, 0, len(ids))
+	if err := repo.db.WithContext(ctx).
+		Model(&video.Video{}).
+		Where("id IN ?", ids).
+		Find(&videos).Error; err != nil {
+		return nil, fmt.Errorf("get videos by ids: %w", err)
+	}
+	return videos, nil
+}
