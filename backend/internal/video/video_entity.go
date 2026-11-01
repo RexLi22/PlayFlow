@@ -15,6 +15,21 @@ type Video struct {
 	Popularity  int64     `gorm:"not null;default:0" json:"popularity"`
 }
 
+const (
+	EventTypeVideoPublished = "video_published"
+
+	OutboxStatusPending   = "pending"
+	OutboxStatusPublished = "published"
+)
+
+type OutboxMsg struct {
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	VideoID    uint      `gorm:"index;not null" json:"video_id"`
+	EventType  string    `gorm:"type:varchar(64);not null" json:"event_type"`
+	Status     string    `gorm:"type:varchar(32);not null;index" json:"status"`
+	CreateTime time.Time `gorm:"autoCreateTime" json:"create_time"`
+}
+
 type PublishVideoRequest struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`

@@ -14,3 +14,9 @@ redis:
   port: 6380
   password: feed_redis_password
   db: 0
+
+rabbitmq:
+  host: 127.0.0.1
+  port: 5673
+  username: feed_app
+  password: feed_mq_password

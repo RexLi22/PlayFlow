@@ -68,7 +68,8 @@ func (vs *VideoService) Publish(
 		)
 	}
 
-	return vs.repo.CreateVideo(ctx, video)
+	_, err := vs.repo.CreateVideoWithOutbox(ctx, video, EventTypeVideoPublished)
+	return err
 }
 
 func (vs *VideoService) GetDetail(

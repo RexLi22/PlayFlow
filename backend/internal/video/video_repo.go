@@ -18,13 +18,6 @@ func NewVideoRepo(db *gorm.DB) *VideoRepo {
 	return &VideoRepo{db: db}
 }
 
-func (repo *VideoRepo) CreateVideo(
-	ctx context.Context,
-	video *Video,
-) error {
-	return repo.db.WithContext(ctx).Create(video).Error
-}
-
 func (repo *VideoRepo) GetVideoByID(
 	ctx context.Context,
 	id uint,
@@ -37,4 +30,35 @@ func (repo *VideoRepo) GetVideoByID(
 		return nil, fmt.Errorf("query video %d: %w", id, err)
 	}
 	return &video, nil
+}
+
+func (repo *VideoRepo) CreateVideoWithOutbox(
+	ctx context.Context,
+	video *Video,
+	eventType string,
+) (*OutboxMsg, error) {
+	var msg OutboxMsg
+	//.Transaction(func(tx *gorm.DB) error { ... })是 GORM 提供的事务封装方法
+	//返回nil自动commit，返回error自动rollback
+	err := repo.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(video).Error; err != nil {
+			return fmt.Errorf("create video: %w", err)
+		}
+
+		msg = OutboxMsg{
+			VideoID:   video.ID,
+			EventType: eventType,
+			Status:    OutboxStatusPending,
+		}
+		if err := tx.Create(&msg).Error; err != nil {
+			return fmt.Errorf("create outbox message: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &msg, nil
 }

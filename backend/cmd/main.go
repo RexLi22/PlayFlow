@@ -7,7 +7,9 @@ import (
 	config2 "feed-video/internal/config"
 	"feed-video/internal/db"
 	"feed-video/internal/http"
+	"feed-video/internal/middleware/rabbitmq"
 	"feed-video/internal/middleware/redis"
+	"feed-video/internal/worker"
 	"fmt"
 	"log"
 	"os"
@@ -95,6 +97,41 @@ func run() error {
 	} else {
 		log.Println("Redis disabled by config")
 	}
+
+	// 连接 RabbitMQ（可选，用于消息队列）
+	rmq, err := rabbitmq.NewFromConfig(config.RabbitMQ)
+	if err != nil {
+		log.Printf("RabbitMQ unavailable; continuing without messaging: %v", err)
+	} else {
+		defer func() {
+			if closeErr := rmq.Close(); closeErr != nil {
+				log.Printf("close RabbitMQ client: %v", closeErr)
+			}
+		}()
+		log.Printf(
+			"RabbitMQ connected: %s:%d",
+			config.RabbitMQ.Host,
+			config.RabbitMQ.Port,
+		)
+	}
+
+	var tmq *rabbitmq.TimelineMQ
+	if rmq != nil {
+		tmq, err = rabbitmq.NewTimelineMQ(rmq)
+		if err != nil {
+			log.Printf("Timeline MQ init failed; outbox poller disabled: %v", err)
+			tmq = nil
+		} else {
+			defer func() {
+				if closeErr := tmq.Close(); closeErr != nil {
+					log.Printf("close timeline mq: %v", closeErr)
+				}
+			}()
+			log.Printf("Timeline MQ ready")
+		}
+	}
+
+	worker.StartOutboxPoller(database, tmq)
 
 	r := http.SetRouter(database, cache)
 	log.Printf("API starting on :%d", port)

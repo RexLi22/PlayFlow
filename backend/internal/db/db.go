@@ -32,5 +32,5 @@ func CloseDB(db *gorm.DB) error {
 }
 
 func AutoMigrate(db *gorm.DB) error {
-	return db.AutoMigrate(&account.Account{}, &video.Video{})
+	return db.AutoMigrate(&account.Account{}, &video.Video{}, &video.OutboxMsg{})
 }

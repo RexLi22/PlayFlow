@@ -12,6 +12,7 @@ type Config struct {
 	Server   ServerConfig   `yaml:"server"`
 	Database DatabaseConfig `yaml:"database"`
 	Redis    RedisConfig    `yaml:"redis"`
+	RabbitMQ RabbitMQConfig `yaml:"rabbitmq"`
 }
 
 type ServerConfig struct {
@@ -32,6 +33,13 @@ type RedisConfig struct {
 	Port     int    `yaml:"port"`
 	Password string `yaml:"password"`
 	DB       int    `yaml:"db"`
+}
+
+type RabbitMQConfig struct {
+	Host     string `yaml:"host"`
+	Port     int    `yaml:"port"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -80,5 +88,16 @@ func LoadConfig(path string) (Config, error) {
 
 		}
 	}
+
+	if config.RabbitMQ.Host == "" || config.RabbitMQ.Username == "" {
+		return Config{}, fmt.Errorf("rabbitmq.host and rabbitmq.username are required")
+	}
+	if config.RabbitMQ.Port < 1 || config.RabbitMQ.Port > 65535 {
+		return Config{}, fmt.Errorf(
+			"rabbitmq.port must be between 1 and 65535, got %d",
+			config.RabbitMQ.Port,
+		)
+	}
+
 	return config, nil
 }
