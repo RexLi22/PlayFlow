@@ -132,7 +132,7 @@ func StartTimelineConsumer(
 					ctx,
 					key,
 					float64(event.CreateTime),
-					fmt.Sprintf("%d", event.VideoID),
+					fmt.Sprintf("%020d", event.VideoID),
 				); err != nil {
 					log.Printf(
 						"timeline consumer: zadd failed: video_id=%d err=%v",

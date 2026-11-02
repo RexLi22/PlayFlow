@@ -22,18 +22,24 @@ func (repo *FeedRepo) ListLatest(
 	ctx context.Context,
 	limit int,
 	latestBefore time.Time,
+	latestID uint,
 ) ([]*video.Video, error) {
 	//0为长度，即当前没有元素，limit为容量
 	videos := make([]*video.Video, 0, limit)
 
 	query := repo.db.WithContext(ctx).
 		Model(&video.Video{}).
-		Order("create_time DESC")
+		Order("create_time DESC, id DESC")
 	//IsZero()用来判断这个时间是否是零值时间（即 time.Time{}，对应 0001-01-01 00:00:00 UTC）
 	//第一页请求：没有"上一页最后一条的时间"，此时传 time.Time{}（零值），表示"从头开始取最新的"。
 	//翻页请求：传上一页最后一条记录的 create_time，表示"取比这个时间更早的"。
 	if !latestBefore.IsZero() {
-		query = query.Where("create_time < ?", latestBefore)
+		if latestID > 0 {
+			query = query.Where("create_time < ? OR (create_time = ? and id < ?)",
+				latestBefore, latestBefore, latestID)
+		} else {
+			query = query.Where("create_time < ?", latestBefore)
+		}
 	}
 
 	if err := query.Limit(limit).Find(&videos).Error; err != nil {

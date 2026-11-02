@@ -108,3 +108,40 @@ func (c *Client) MGetBytes(ctx context.Context, keys ...string) ([][]byte, error
 	}
 	return result, nil
 }
+
+// ScoredMember 是带 score 的 ZSET 成员。
+type ScoredMember struct {
+	Member string
+	Score  float64
+}
+
+// ZRevRangeByScoreWithScores 按 score 倒序取成员，并带回 score。
+// 同一 score 内 Redis 按 member 字典序倒序返回，这是复合游标的定位基础。
+func (c *Client) ZRevRangeByScoreWithScores(
+	ctx context.Context,
+	key string,
+	max string,
+	count int64,
+) ([]ScoredMember, error) {
+	if c == nil || c.rdb == nil {
+		return nil, errors.New("redis client not initialized")
+	}
+
+	items, err := c.rdb.ZRevRangeByScoreWithScores(ctx, key, &redis.ZRangeBy{
+		Max:   max,
+		Count: count,
+	}).Result()
+	if err != nil {
+		return nil, err
+	}
+
+	members := make([]ScoredMember, 0, len(items))
+	for _, item := range items {
+		member, ok := item.Member.(string)
+		if !ok {
+			continue
+		}
+		members = append(members, ScoredMember{Member: member, Score: item.Score})
+	}
+	return members, nil
+}

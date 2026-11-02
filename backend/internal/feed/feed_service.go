@@ -22,6 +22,9 @@ const (
 
 	timelineRebuildSize = 1000 // 重建时回填的条数，与时间线截断阈值一致
 
+	// ZSET member 补零到 20 位，让同 score 下的字典序 = id 数值序
+	timelineMemberWidth = 20
+
 	// 实体缓存：L1 进程内 5 秒，L2 Redis 1 小时
 	entityLocalTTL = 5 * time.Second
 	entityRedisTTL = time.Hour
@@ -45,8 +48,9 @@ func (fs *FeedService) ListLatest(
 	ctx context.Context,
 	limit int,
 	latestBefore time.Time,
+	latestID uint,
 ) (*ListLatestResponse, error) {
-	videos, hasMore, err := fs.listPage(ctx, limit, latestBefore)
+	videos, hasMore, err := fs.listPage(ctx, limit, latestBefore, latestID)
 	if err != nil {
 		return nil, err
 	}
@@ -58,9 +62,10 @@ func (fs *FeedService) listPage(
 	ctx context.Context,
 	limit int,
 	latestBefore time.Time,
+	latestID uint,
 ) ([]*video.Video, bool, error) {
 	if fs.cache != nil {
-		rawIDs, err := fs.timelineIDs(ctx, limit+1, latestBefore)
+		rawIDs, err := fs.timelineIDs(ctx, limit+1, latestBefore, latestID)
 		ids := timelineIDsToUint(rawIDs)
 		switch {
 		case err != nil:
@@ -72,14 +77,14 @@ func (fs *FeedService) listPage(
 			}
 			return videos, true, nil
 		case len(ids) > 0:
-			return fs.stitchCold(ctx, ids, limit, latestBefore)
+			return fs.stitchCold(ctx, ids, limit, latestBefore, latestID)
 		case latestBefore.IsZero():
 			// 首页读到空时间线（Redis 被清空/刚上线）：用 MySQL 重建，本次仍走 MySQL
 			fs.rebuildTimeline(ctx)
 		}
 	}
 
-	return fs.coldPage(ctx, limit+1, latestBefore, limit)
+	return fs.coldPage(ctx, limit+1, latestBefore, limit, latestID)
 }
 
 // 从时间线取一页ID
@@ -87,16 +92,58 @@ func (fs *FeedService) timelineIDs(
 	ctx context.Context,
 	count int,
 	latestBefore time.Time,
+	latestID uint,
 ) ([]string, error) {
 	cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
 
-	return fs.cache.ZRevRangeByScore(
-		cacheCtx,
-		fs.cache.Key("feed:global_timeline"),
-		timelineMaxScore(latestBefore),
-		int64(count),
-	)
+	key := fs.cache.Key("feed:global_timeline")
+
+	// 首页，或调用方只给了时间：保持旧行为（同一毫秒内会跳过）
+	if latestBefore.IsZero() || latestID == 0 {
+		members, err := fs.cache.ZRevRangeByScoreWithScores(
+			cacheCtx, key, timelineMaxScore(latestBefore), int64(count),
+		)
+		if err != nil {
+			return nil, err
+		}
+		return membersToIDs(members), nil
+	}
+
+	cursorMillis := latestBefore.UnixMilli()
+	cursorMember := timelineMember(latestID)
+
+	// 先按游标毫秒（含）取一页：同一毫秒里 id 更大的属于"已经返回过"的，要丢掉
+	fetch := count
+	for {
+		members, err := fs.cache.ZRevRangeByScoreWithScores(
+			cacheCtx, key, strconv.FormatInt(cursorMillis, 10), int64(fetch),
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		ids := make([]string, 0, len(members))
+		dropped := 0
+		for _, m := range members {
+			if int64(m.Score) == cursorMillis && m.Member >= cursorMember {
+				dropped++
+				continue
+			}
+			ids = append(ids, m.Member)
+		}
+
+		// 没有丢弃（正常情况）、时间线已取完、或已经凑够
+		if dropped == 0 || len(members) < fetch || len(ids) >= count {
+			if len(ids) > count {
+				ids = ids[:count]
+			}
+			return ids, nil
+		}
+
+		// 被丢弃的同毫秒成员占了名额：多取 dropped 条，再筛一次
+		fetch = count + dropped
+	}
 }
 
 // stitchCold 把时间线的热区数据与 MySQL 的冷区数据拼成一页。
@@ -105,6 +152,7 @@ func (fs *FeedService) stitchCold(
 	ids []uint,
 	limit int,
 	latestBefore time.Time,
+	latestID uint,
 ) ([]*video.Video, bool, error) {
 	hot, err := fs.videosByIDs(ctx, ids)
 	if err != nil {
@@ -113,14 +161,14 @@ func (fs *FeedService) stitchCold(
 
 	if len(hot) == 0 {
 		// 时间线里的 id 在库里都不存在（视频被删），当作时间线不可用
-		return fs.coldPage(ctx, limit+1, latestBefore, limit)
+		return fs.coldPage(ctx, limit+1, latestBefore, limit, latestID)
 	}
 
-	// 冷区游标 = 热区里最老一条的发布时间（严格更早才取，避免重复）
-	coldBefore := hot[len(hot)-1].CreateTime
+	// 冷区从热区最老一条之后继续：同毫秒要靠 id 兜底，不能再只用时间
+	last := hot[len(hot)-1]
 	remaining := limit - len(hot)
 
-	cold, hasMore, err := fs.coldPage(ctx, remaining+1, coldBefore, remaining)
+	cold, hasMore, err := fs.coldPage(ctx, remaining+1, last.CreateTime, remaining, last.ID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -131,7 +179,7 @@ func (fs *FeedService) stitchCold(
 // rebuildTimeline 用 MySQL 最新的若干条视频重建时间线索引（幂等，ZAdd 覆盖同 member）。
 func (fs *FeedService) rebuildTimeline(ctx context.Context) {
 	_, err, _ := fs.group.Do("timeline-rebuild", func() (any, error) {
-		videos, err := fs.repo.ListLatest(ctx, timelineRebuildSize, time.Time{})
+		videos, err := fs.repo.ListLatest(ctx, timelineRebuildSize, time.Time{}, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +190,7 @@ func (fs *FeedService) rebuildTimeline(ctx context.Context) {
 				ctx,
 				key,
 				float64(v.CreateTime.UnixMilli()),
-				strconv.FormatUint(uint64(v.ID), 10),
+				timelineMember(v.ID),
 			); err != nil {
 				return nil, err
 			}
@@ -162,11 +210,12 @@ func (fs *FeedService) coldPage(
 	count int,
 	latestBefore time.Time,
 	limit int,
+	latestID uint,
 ) ([]*video.Video, bool, error) {
-	key := fmt.Sprintf("cold:%d:%d", count, latestBefore.UnixMilli())
+	key := fmt.Sprintf("cold:%d:%d:%d", count, latestBefore.UnixMilli(), latestID)
 
 	v, err, _ := fs.group.Do(key, func() (any, error) {
-		return fs.repo.ListLatest(ctx, count, latestBefore)
+		return fs.repo.ListLatest(ctx, count, latestBefore, latestID)
 	})
 	if err != nil {
 		return nil, false, err
@@ -221,13 +270,17 @@ func buildListLatestResponse(
 	}
 
 	var nextTime int64
+	var nextID uint
 	if len(videos) > 0 {
-		nextTime = videos[len(videos)-1].CreateTime.UnixMilli()
+		last := videos[len(videos)-1]
+		nextTime = last.CreateTime.UnixMilli()
+		nextID = last.ID
 	}
 
 	return &ListLatestResponse{
 		VideoList: items,
 		NextTime:  nextTime,
+		NextID:    nextID,
 		HasMore:   hasMore,
 	}
 }
@@ -362,4 +415,19 @@ func entityLoadKey(ids []uint) string {
 // entityLocalKey 是 L1 的键；L1 不带 v1: 前缀，与 Redis 客户端解耦（Redis 禁用时 L1 仍可用）。
 func entityLocalKey(id uint) string {
 	return "video:entity:" + strconv.FormatUint(uint64(id), 10)
+}
+
+// timelineMember 把视频 id 编码成定长时间线成员。
+// ZSET 的 member 是字符串，Redis 在 score 相同时按 member 的字典序排。而字典序和数值序不是一回事
+// 补零后三种字符串长度相同，"逐字符比较"等价于"逐位比较数字"，字典序就等于数值序
+func timelineMember(id uint) string {
+	return fmt.Sprintf("%0*d", timelineMemberWidth, id)
+}
+
+func membersToIDs(members []redis2.ScoredMember) []string {
+	ids := make([]string, 0, len(members))
+	for _, m := range members {
+		ids = append(ids, m.Member)
+	}
+	return ids
 }
