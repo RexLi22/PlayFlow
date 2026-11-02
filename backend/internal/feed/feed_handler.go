@@ -33,7 +33,9 @@ func (fh *FeedHandler) ListLatest(c *gin.Context) {
 		latestBefore = time.UnixMilli(req.LatestTime)
 	}
 
-	resp, err := fh.service.ListLatest(c.Request.Context(), limit, latestBefore, req.LatestID)
+	viewerAccountID := c.GetUint("accountID") // SoftJWTAuth 通过才有值，匿名为 0
+
+	resp, err := fh.service.ListLatest(c.Request.Context(), limit, latestBefore, req.LatestID, viewerAccountID)
 	if err != nil {
 		log.Printf("list latest feed failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list latest feed"})

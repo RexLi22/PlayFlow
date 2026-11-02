@@ -31,17 +31,18 @@ const (
 )
 
 type FeedService struct {
-	repo  *FeedRepo
-	cache *redis2.Client
+	repo     *FeedRepo
+	likeRepo *video.LikeRepo
+	cache    *redis2.Client
 	// L1：进程内缓存，避免同一进程内对同一批视频反复走 Redis + JSON 解析
 	localCache *gocache.Cache
 	//singleflight 的作用是：同一时刻、同一个 key 的并发调用，只让一个真正执行，其他等它的结果
 	group singleflight.Group
 }
 
-func NewFeedService(repo *FeedRepo, cache *redis2.Client) *FeedService {
+func NewFeedService(repo *FeedRepo, likeRepo *video.LikeRepo, cache *redis2.Client) *FeedService {
 	//gocache.New(entityLocalTTL, entityLocalTTL)第一个参数是默认过期时间，第二个是后台清理过期项的间隔
-	return &FeedService{repo: repo, cache: cache, localCache: gocache.New(entityLocalTTL, entityLocalTTL)}
+	return &FeedService{repo: repo, likeRepo: likeRepo, cache: cache, localCache: gocache.New(entityLocalTTL, entityLocalTTL)}
 }
 
 func (fs *FeedService) ListLatest(
@@ -49,12 +50,14 @@ func (fs *FeedService) ListLatest(
 	limit int,
 	latestBefore time.Time,
 	latestID uint,
+	viewerAccountID uint,
 ) (*ListLatestResponse, error) {
 	videos, hasMore, err := fs.listPage(ctx, limit, latestBefore, latestID)
 	if err != nil {
 		return nil, err
 	}
-	return buildListLatestResponse(videos, hasMore), nil
+	liked := fs.likedBy(ctx, viewerAccountID, videos)
+	return buildListLatestResponse(videos, hasMore, liked), nil
 }
 
 // listPage 取一页视频（可能来自时间线、可能来自 MySQL、也可能是拼接结果）。
@@ -250,6 +253,7 @@ func timelineIDsToUint(rawIDs []string) []uint {
 func buildListLatestResponse(
 	videos []*video.Video,
 	hasMore bool,
+	liked map[uint]bool,
 ) *ListLatestResponse {
 	items := make([]FeedVideoItem, 0, len(videos))
 	for _, v := range videos {
@@ -265,7 +269,7 @@ func buildListLatestResponse(
 			CoverURL:    v.CoverURL,
 			CreateTime:  v.CreateTime.UnixMilli(),
 			LikesCount:  v.LikesCount,
-			IsLiked:     false,
+			IsLiked:     liked[v.ID],
 		})
 	}
 
@@ -430,4 +434,27 @@ func membersToIDs(members []redis2.ScoredMember) []string {
 		ids = append(ids, m.Member)
 	}
 	return ids
+}
+
+// likedBy 批量取"当前查看者赞过哪些视频"；匿名、无 likeRepo 或查询失败时返回 nil（全部 false）。
+func (fs *FeedService) likedBy(
+	ctx context.Context,
+	viewerAccountID uint,
+	videos []*video.Video,
+) map[uint]bool {
+	if viewerAccountID == 0 || fs.likeRepo == nil || len(videos) == 0 {
+		return nil
+	}
+
+	ids := make([]uint, 0, len(videos))
+	for _, v := range videos {
+		ids = append(ids, v.ID)
+	}
+
+	liked, err := fs.likeRepo.BatchLiked(ctx, viewerAccountID, ids)
+	if err != nil {
+		log.Printf("load liked state failed, fallback to all false: %v", err)
+		return nil
+	}
+	return liked
 }

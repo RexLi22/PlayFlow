@@ -9,6 +9,7 @@ import (
 	"feed-video/internal/http"
 	"feed-video/internal/middleware/rabbitmq"
 	"feed-video/internal/middleware/redis"
+	"feed-video/internal/video"
 	"feed-video/internal/worker"
 	"fmt"
 	"log"
@@ -131,10 +132,32 @@ func run() error {
 		}
 	}
 
+	var likeMQ *rabbitmq.LikeMQ
+	if rmq != nil {
+		var mqErr error
+		likeMQ, mqErr = rabbitmq.NewLikeMQ(rmq)
+		if mqErr != nil {
+			log.Printf("Like MQ init failed; like falls back to synchronous writes: %v", mqErr)
+			likeMQ = nil
+		} else {
+			defer func() {
+				if closeErr := likeMQ.Close(); closeErr != nil {
+					log.Printf("close like mq: %v", closeErr)
+				}
+			}()
+			log.Printf("Like MQ ready")
+		}
+	}
+
 	worker.StartOutboxPoller(database, tmq)
 	worker.StartTimelineConsumer(cache, rmq, "video.timeline.update.queue")
 
-	r := http.SetRouter(database, cache)
+	likeRepo := video.NewLikeRepo(database)
+	videoRepo := video.NewVideoRepo(database)
+	likeWorkerService := video.NewLikeService(likeRepo, videoRepo, cache, nil)
+	worker.StartLikeConsumer(rmq, likeWorkerService, rabbitmq.LikeQueueName)
+
+	r := http.SetRouter(database, cache, likeMQ)
 	log.Printf("API starting on :%d", port)
 	//strconv.Itoa将整数（Integer）转换成字符串（String）
 	addr := ":" + strconv.Itoa(port)

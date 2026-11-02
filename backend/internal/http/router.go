@@ -5,6 +5,7 @@ import (
 	"feed-video/internal/account"
 	"feed-video/internal/feed"
 	"feed-video/internal/middleware/jwt"
+	"feed-video/internal/middleware/rabbitmq"
 	redis2 "feed-video/internal/middleware/redis"
 	"feed-video/internal/video"
 	"time"
@@ -13,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func SetRouter(database *gorm.DB, cache *redis2.Client) *gin.Engine {
+func SetRouter(database *gorm.DB, cache *redis2.Client, likeMQ *rabbitmq.LikeMQ) *gin.Engine {
 	r := gin.Default()
 	//设置 multipart 文件解析的内存阈值
 	r.MaxMultipartMemory = 8 << 20
@@ -87,11 +88,23 @@ func SetRouter(database *gorm.DB, cache *redis2.Client) *gin.Engine {
 	protectedVideoGroup.POST("/uploadCover", videoHandler.UploadCover)
 	protectedVideoGroup.POST("/publish", videoHandler.PublishVideo)
 
+	likeRepository := video.NewLikeRepo(database)
+	likeService := video.NewLikeService(likeRepository, videoRepository, cache, likeMQ)
+	likeHandler := video.NewLikeHandler(likeService)
+
+	likeGroup := r.Group("/like")
+	protectedLikeGroup := likeGroup.Group("")
+	protectedLikeGroup.Use(jwt.JWTAuth(accountRepository, cache))
+	protectedLikeGroup.POST("/like", likeHandler.Like)
+	protectedLikeGroup.POST("/unlike", likeHandler.Unlike)
+	protectedLikeGroup.GET("/isLiked", likeHandler.IsLiked)
+
 	feedRepository := feed.NewFeedRepo(database)
-	feedService := feed.NewFeedService(feedRepository, cache)
+	feedService := feed.NewFeedService(feedRepository, likeRepository, cache)
 	feedHandler := feed.NewFeedHandler(feedService)
 
 	feedGroup := r.Group("/feed")
+	feedGroup.Use(jwt.SoftJWTAuth(accountRepository, cache))
 	feedGroup.POST("/listLatest", feedHandler.ListLatest)
 
 	return r
