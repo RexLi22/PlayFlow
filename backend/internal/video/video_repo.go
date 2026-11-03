@@ -32,6 +32,26 @@ func (repo *VideoRepo) GetVideoByID(
 	return &video, nil
 }
 
+func (repo *VideoRepo) IsExist(ctx context.Context, id uint) (bool, error) {
+	var video Video
+	if err := repo.db.WithContext(ctx).First(&video, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func (repo *VideoRepo) ChangePopularity(ctx context.Context, id uint, change int64) error {
+	if err := repo.db.WithContext(ctx).Model(&Video{}).
+		Where("id = ?", id).
+		UpdateColumn("popularity", gorm.Expr("GREATEST(popularity + ?, 0)", change)).Error; err != nil {
+		return err
+	}
+	return nil
+}
+
 func (repo *VideoRepo) CreateVideoWithOutbox(
 	ctx context.Context,
 	video *Video,

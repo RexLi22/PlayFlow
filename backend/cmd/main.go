@@ -9,6 +9,7 @@ import (
 	"feed-video/internal/http"
 	"feed-video/internal/middleware/rabbitmq"
 	"feed-video/internal/middleware/redis"
+	"feed-video/internal/social"
 	"feed-video/internal/video"
 	"feed-video/internal/worker"
 	"fmt"
@@ -149,6 +150,40 @@ func run() error {
 		}
 	}
 
+	var commentMQ *rabbitmq.CommentMQ
+	if rmq != nil {
+		var mqErr error
+		commentMQ, mqErr = rabbitmq.NewCommentMQ(rmq)
+		if mqErr != nil {
+			log.Printf("Comment MQ init failed; comments falls back to synchronous writes: %v", mqErr)
+			commentMQ = nil
+		} else {
+			defer func() {
+				if closeErr := commentMQ.Close(); closeErr != nil {
+					log.Printf("close comment mq: %v", closeErr)
+				}
+			}()
+			log.Printf("Comment MQ ready")
+		}
+	}
+
+	var socialMQ *rabbitmq.SocialMQ
+	if rmq != nil {
+		var mqErr error
+		socialMQ, mqErr = rabbitmq.NewSocialMQ(rmq)
+		if mqErr != nil {
+			log.Printf("Social MQ init failed; follow notifications will be skipped: %v", mqErr)
+			socialMQ = nil
+		} else {
+			defer func() {
+				if closeErr := socialMQ.Close(); closeErr != nil {
+					log.Printf("close social mq: %v", closeErr)
+				}
+			}()
+			log.Printf("Social MQ ready")
+		}
+	}
+
 	worker.StartOutboxPoller(database, tmq)
 	worker.StartTimelineConsumer(cache, rmq, "video.timeline.update.queue")
 
@@ -157,7 +192,13 @@ func run() error {
 	likeWorkerService := video.NewLikeService(likeRepo, videoRepo, cache, nil)
 	worker.StartLikeConsumer(rmq, likeWorkerService, rabbitmq.LikeQueueName)
 
-	r := http.SetRouter(database, cache, likeMQ)
+	commentRepo := video.NewCommentRepo(database)
+	worker.StartCommentConsumer(rmq, commentRepo, videoRepo, rabbitmq.CommentQueueName)
+
+	socialRepo := social.NewSocialRepo(database)
+	worker.StartSocialConsumer(rmq, socialRepo, rabbitmq.SocialQueueName)
+
+	r := http.SetRouter(database, cache, likeMQ, commentMQ, socialMQ)
 	log.Printf("API starting on :%d", port)
 	//strconv.Itoa将整数（Integer）转换成字符串（String）
 	addr := ":" + strconv.Itoa(port)

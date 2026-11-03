@@ -37,12 +37,14 @@ type FeedService struct {
 	// L1：进程内缓存，避免同一进程内对同一批视频反复走 Redis + JSON 解析
 	localCache *gocache.Cache
 	//singleflight 的作用是：同一时刻、同一个 key 的并发调用，只让一个真正执行，其他等它的结果
-	group singleflight.Group
+	group    singleflight.Group
+	cacheTTL time.Duration
 }
 
 func NewFeedService(repo *FeedRepo, likeRepo *video.LikeRepo, cache *redis2.Client) *FeedService {
 	//gocache.New(entityLocalTTL, entityLocalTTL)第一个参数是默认过期时间，第二个是后台清理过期项的间隔
-	return &FeedService{repo: repo, likeRepo: likeRepo, cache: cache, localCache: gocache.New(entityLocalTTL, entityLocalTTL)}
+	return &FeedService{repo: repo, likeRepo: likeRepo, cache: cache,
+		localCache: gocache.New(entityLocalTTL, entityLocalTTL), cacheTTL: 24 * time.Hour}
 }
 
 func (fs *FeedService) ListLatest(
@@ -457,4 +459,130 @@ func (fs *FeedService) likedBy(
 		return nil
 	}
 	return liked
+}
+
+// ListByFollowing  viewerAccountID != 0 且 Redis 可用：
+//
+//		拼 key feed:listByFollowing:limit=%d:accountID=%d:before=%d
+//	       GET 命中 → 直接返回整个响应（含 is_liked）
+//	       未命中 → SETNX 抢锁 lock:<key>（500ms）
+//	                  抢到：再 GET 一次；仍无 → 查 DB → 写缓存 24h → Unlock
+//	                  没抢到：轮询 5 次 × 20ms 等别人写入 → 仍未命中 → 查 DB
+//	       以上任一步 Redis 出错 → 落到 DB（结果尽力写缓存，失败忽略）
+func (fs *FeedService) ListByFollowing(
+	ctx context.Context,
+	limit int,
+	latestBefore time.Time,
+	viewerAccountID uint,
+) (*ListByFollowingResponse, error) {
+	loadFromDB := func() (*ListByFollowingResponse, error) {
+		videos, err := fs.repo.ListByFollowing(ctx, limit, viewerAccountID, latestBefore)
+		if err != nil {
+			return nil, err
+		}
+		hasMore := len(videos) == limit
+		liked := fs.likedBy(ctx, viewerAccountID, videos)
+		return buildListByFollowingResponse(videos, hasMore, liked), nil
+	}
+
+	var cacheKey string
+	if viewerAccountID != 0 && fs.cache != nil {
+		before := int64(0)
+		if !latestBefore.IsZero() {
+			before = latestBefore.Unix()
+		}
+		cacheKey = fs.cache.Key(
+			"feed:listByFollowing:limit=%d:accountID=%d:before=%d",
+			limit, viewerAccountID, before,
+		)
+
+		cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+
+		if b, err := fs.cache.GetBytes(cacheCtx, cacheKey); err == nil {
+			var cached ListByFollowingResponse
+			if err := json.Unmarshal(b, &cached); err == nil {
+				return &cached, nil
+			}
+		} else if redis2.IsMiss(err) {
+			lockKey := "lock:" + cacheKey
+			token, locked, _ := fs.cache.Lock(cacheCtx, lockKey, 500*time.Millisecond)
+			if locked {
+				defer func() { _ = fs.cache.Unlock(context.Background(), lockKey, token) }()
+
+				if b, err := fs.cache.GetBytes(cacheCtx, cacheKey); err == nil {
+					var cached ListByFollowingResponse
+					if err := json.Unmarshal(b, &cached); err == nil {
+						return &cached, nil
+					}
+				} else {
+					resp, err := loadFromDB()
+					if err != nil {
+						return nil, err
+					}
+					if b, err := json.Marshal(resp); err == nil {
+						_ = fs.cache.SetBytes(cacheCtx, cacheKey, b, fs.cacheTTL)
+					}
+					return resp, nil
+				}
+			} else {
+				for i := 0; i < 5; i++ {
+					time.Sleep(20 * time.Millisecond)
+					if b, err := fs.cache.GetBytes(cacheCtx, cacheKey); err == nil {
+						var cached ListByFollowingResponse
+						if err := json.Unmarshal(b, &cached); err == nil {
+							return &cached, nil
+						}
+					}
+				}
+			}
+		}
+	}
+
+	resp, err := loadFromDB()
+	if err != nil {
+		return nil, err
+	}
+	if cacheKey != "" {
+		if b, err := json.Marshal(resp); err == nil {
+			cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			defer cancel()
+			_ = fs.cache.SetBytes(cacheCtx, cacheKey, b, fs.cacheTTL)
+		}
+	}
+	return resp, nil
+}
+
+func buildListByFollowingResponse(
+	videos []*video.Video,
+	hasMore bool,
+	liked map[uint]bool,
+) *ListByFollowingResponse {
+	items := make([]FeedVideoItem, 0, len(videos))
+	for _, v := range videos {
+		items = append(items, FeedVideoItem{
+			ID: v.ID,
+			Author: FeedAuthor{
+				ID:       v.AuthorID,
+				Username: v.Username,
+			},
+			Title:       v.Title,
+			Description: v.Description,
+			PlayURL:     v.PlayURL,
+			CoverURL:    v.CoverURL,
+			CreateTime:  v.CreateTime.Unix(), // 秒
+			LikesCount:  v.LikesCount,
+			IsLiked:     liked[v.ID],
+		})
+	}
+	var nextTime int64
+	if len(videos) > 0 {
+		nextTime = videos[len(videos)-1].CreateTime.Unix()
+	}
+
+	return &ListByFollowingResponse{
+		VideoList: items,
+		NextTime:  nextTime,
+		HasMore:   hasMore,
+	}
 }

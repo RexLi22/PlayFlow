@@ -2,6 +2,7 @@ package feed
 
 import (
 	"context"
+	"feed-video/internal/social"
 	"fmt"
 	"time"
 
@@ -62,6 +63,37 @@ func (repo *FeedRepo) GetByIDs(
 		Where("id IN ?", ids).
 		Find(&videos).Error; err != nil {
 		return nil, fmt.Errorf("get videos by ids: %w", err)
+	}
+	return videos, nil
+}
+
+func (repo *FeedRepo) ListByFollowing(
+	ctx context.Context,
+	limit int,
+	viewerAccountID uint,
+	latestBefore time.Time,
+) ([]*video.Video, error) {
+	videos := make([]*video.Video, 0, limit)
+
+	query := repo.db.WithContext(ctx).
+		Model(&video.Video{}).
+		Order("create_time DESC")
+
+	if viewerAccountID > 0 {
+		//子查询查关注了哪些人
+		followingSubQuery := repo.db.WithContext(ctx).
+			Model(&social.Social{}).
+			Select("vlogger_id").
+			Where("follower_id = ?", viewerAccountID)
+		query = query.Where("author_id IN (?)", followingSubQuery)
+	}
+
+	if !latestBefore.IsZero() {
+		query = query.Where("create_time < ?", latestBefore)
+	}
+
+	if err := query.Limit(limit).Find(&videos).Error; err != nil {
+		return nil, fmt.Errorf("list following videos: %w", err)
 	}
 	return videos, nil
 }

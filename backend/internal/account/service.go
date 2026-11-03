@@ -181,3 +181,7 @@ func (as *AccountService) RefreshAccessToken(ctx context.Context, refreshToken s
 		Username:     account.Username,
 	}, nil
 }
+
+func (as *AccountService) FindByID(ctx context.Context, id uint) (*Account, error) {
+	return as.accountRepository.FindByID(ctx, id)
+}

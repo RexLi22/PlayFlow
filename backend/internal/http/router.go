@@ -7,6 +7,7 @@ import (
 	"feed-video/internal/middleware/jwt"
 	"feed-video/internal/middleware/rabbitmq"
 	redis2 "feed-video/internal/middleware/redis"
+	social2 "feed-video/internal/social"
 	"feed-video/internal/video"
 	"time"
 
@@ -14,7 +15,11 @@ import (
 	"gorm.io/gorm"
 )
 
-func SetRouter(database *gorm.DB, cache *redis2.Client, likeMQ *rabbitmq.LikeMQ) *gin.Engine {
+func SetRouter(database *gorm.DB,
+	cache *redis2.Client,
+	likeMQ *rabbitmq.LikeMQ,
+	commentMQ *rabbitmq.CommentMQ,
+	socialMQ *rabbitmq.SocialMQ) *gin.Engine {
 	r := gin.Default()
 	//设置 multipart 文件解析的内存阈值
 	r.MaxMultipartMemory = 8 << 20
@@ -99,6 +104,30 @@ func SetRouter(database *gorm.DB, cache *redis2.Client, likeMQ *rabbitmq.LikeMQ)
 	protectedLikeGroup.POST("/unlike", likeHandler.Unlike)
 	protectedLikeGroup.GET("/isLiked", likeHandler.IsLiked)
 
+	commentRepository := video.NewCommentRepo(database)
+	commentService := video.NewCommentService(commentRepository, videoRepository, commentMQ)
+	commentHandler := video.NewCommentHandler(commentService, accountService)
+
+	commentGroup := r.Group("/comment")
+	commentGroup.POST("/listAll", commentHandler.GetAllComments)
+	protectedCommentGroup := commentGroup.Group("")
+	protectedCommentGroup.Use(jwt.JWTAuth(accountRepository, cache))
+	protectedCommentGroup.POST("/publish", commentHandler.PublishComment)
+	protectedCommentGroup.POST("/delete", commentHandler.DeleteComment)
+
+	socialRepository := social2.NewSocialRepo(database)
+	socialService := social2.NewSocialService(socialRepository, accountRepository, socialMQ, cache)
+	socialHandler := social2.NewSocialHandler(socialService)
+
+	socialGroup := r.Group("/social")
+	protectedSocialGroup := socialGroup.Group("")
+	protectedSocialGroup.Use(jwt.JWTAuth(accountRepository, cache))
+	protectedSocialGroup.POST("/follow", socialHandler.Follow)
+	protectedSocialGroup.POST("/unfollow", socialHandler.Unfollow)
+	protectedSocialGroup.POST("/getAllFollowers", socialHandler.GetAllFollowers)
+	protectedSocialGroup.POST("/getAllVloggers", socialHandler.GetAllVloggers)
+	protectedSocialGroup.POST("/getCounts", socialHandler.GetCounts)
+
 	feedRepository := feed.NewFeedRepo(database)
 	feedService := feed.NewFeedService(feedRepository, likeRepository, cache)
 	feedHandler := feed.NewFeedHandler(feedService)
@@ -106,6 +135,10 @@ func SetRouter(database *gorm.DB, cache *redis2.Client, likeMQ *rabbitmq.LikeMQ)
 	feedGroup := r.Group("/feed")
 	feedGroup.Use(jwt.SoftJWTAuth(accountRepository, cache))
 	feedGroup.POST("/listLatest", feedHandler.ListLatest)
+
+	protectedFeedGroup := feedGroup.Group("")
+	protectedFeedGroup.Use(jwt.JWTAuth(accountRepository, cache))
+	protectedFeedGroup.POST("/listByFollowing", feedHandler.ListByFollowing)
 
 	return r
 }

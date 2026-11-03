@@ -46,6 +46,24 @@ func (c *Client) Del(ctx context.Context, key string) error {
 	return c.rdb.Del(ctx, key).Err()
 }
 
+// DelByPattern 用 SCAN 找出匹配的 key 并逐个删除。
+func (c *Client) DelByPattern(ctx context.Context, pattern string) error {
+	if c == nil || c.rdb == nil {
+		return nil
+	}
+
+	//只返回符合 glob 模式的 key
+	//COUNT 只是“期望每次返回多少”，并不保证精确数量
+	//cursor起始游标。第一次遍历必须传 0
+	//scan返回一个 *ScanCmd，它封装了本次扫描的结果（一批 key 和下一个游标）
+	//.Iterator()返回一个 *ScanIterator。它的作用是把“手动循环 SCAN 直到游标归零”的逻辑自动化
+	iter := c.rdb.Scan(ctx, 0, pattern, 0).Iterator()
+	for iter.Next(ctx) {
+		_ = c.rdb.Del(ctx, iter.Val()) //iter.Val()返回当前迭代位置的 key 字符串
+	}
+	return iter.Err()
+}
+
 func (c *Client) ZAdd(
 	ctx context.Context,
 	key string,
