@@ -184,12 +184,29 @@ func run() error {
 		}
 	}
 
+	var popularityMQ *rabbitmq.PopularityMQ
+	if rmq != nil {
+		var mqErr error
+		popularityMQ, mqErr = rabbitmq.NewPopularityMQ(rmq)
+		if mqErr != nil {
+			log.Printf("Popularity MQ init failed; popularity events will be skipped: %v", mqErr)
+			popularityMQ = nil
+		} else {
+			defer func() {
+				if closeErr := popularityMQ.Close(); closeErr != nil {
+					log.Printf("close popularity mq: %v", closeErr)
+				}
+			}()
+			log.Printf("Popularity MQ ready")
+		}
+	}
+
 	worker.StartOutboxPoller(database, tmq)
 	worker.StartTimelineConsumer(cache, rmq, "video.timeline.update.queue")
 
 	likeRepo := video.NewLikeRepo(database)
 	videoRepo := video.NewVideoRepo(database)
-	likeWorkerService := video.NewLikeService(likeRepo, videoRepo, cache, nil)
+	likeWorkerService := video.NewLikeService(likeRepo, videoRepo, cache, nil, nil)
 	worker.StartLikeConsumer(rmq, likeWorkerService, rabbitmq.LikeQueueName)
 
 	commentRepo := video.NewCommentRepo(database)
@@ -198,7 +215,11 @@ func run() error {
 	socialRepo := social.NewSocialRepo(database)
 	worker.StartSocialConsumer(rmq, socialRepo, rabbitmq.SocialQueueName)
 
-	r := http.SetRouter(database, cache, likeMQ, commentMQ, socialMQ)
+	if cache != nil {
+		worker.StartPopularityConsumer(rmq, cache, rabbitmq.PopularityQueueName)
+	}
+
+	r := http.SetRouter(database, cache, likeMQ, commentMQ, socialMQ, popularityMQ)
 	log.Printf("API starting on :%d", port)
 	//strconv.Itoa将整数（Integer）转换成字符串（String）
 	addr := ":" + strconv.Itoa(port)

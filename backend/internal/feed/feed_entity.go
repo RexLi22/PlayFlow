@@ -40,3 +40,22 @@ type ListByFollowingResponse struct {
 	NextTime  int64           `json:"next_time"`
 	HasMore   bool            `json:"has_more"`
 }
+
+type ListLikesCountRequest struct {
+	Limit            int `json:"limit"`
+	//*int64 能区分“没传”和“传了 0”。likes_count_before=0 是合法游标（0 赞的视频）
+	LikesCountBefore *int64 `json:"likes_count_before,omitempty"`
+	IDBefore         *uint  `json:"id_before,omitempty"`
+}
+
+type LikesCountCursor struct {
+	LikesCount int64
+	ID         uint
+}
+
+type ListLikesCountResponse struct {
+	VideoList            []FeedVideoItem `json:"video_list"`
+	NextLikesCountBefore *int64          `json:"next_likes_count_before,omitempty"`
+	NextIDBefore         *uint           `json:"next_id_before,omitempty"`
+	HasMore              bool            `json:"has_more"`
+}

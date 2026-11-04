@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"feed-video/internal/middleware/rabbitmq"
+	redis2 "feed-video/internal/middleware/redis"
 	"fmt"
 	"log"
 	"regexp"
@@ -19,13 +20,15 @@ var (
 )
 
 type CommentService struct {
-	repo      *CommentRepo
-	videoRepo *VideoRepo
-	commentMQ *rabbitmq.CommentMQ
+	repo         *CommentRepo
+	videoRepo    *VideoRepo
+	cache        *redis2.Client
+	commentMQ    *rabbitmq.CommentMQ
+	popularityMQ *rabbitmq.PopularityMQ
 }
 
-func NewCommentService(repo *CommentRepo, videoRepo *VideoRepo, commentMQ *rabbitmq.CommentMQ) *CommentService {
-	return &CommentService{repo: repo, videoRepo: videoRepo, commentMQ: commentMQ}
+func NewCommentService(repo *CommentRepo, videoRepo *VideoRepo, cache *redis2.Client, commentMQ *rabbitmq.CommentMQ, popularityMQ *rabbitmq.PopularityMQ) *CommentService {
+	return &CommentService{repo: repo, videoRepo: videoRepo, cache: cache, commentMQ: commentMQ, popularityMQ: popularityMQ}
 }
 
 // Publish 优先把评论投递给 CommentMQ；投递失败才当场写 MySQL。
@@ -51,27 +54,42 @@ func (s *CommentService) Publish(ctx context.Context, comment *Comment) error {
 		return ErrVideoNotFound
 	}
 
+	mysqlEnqueued := false
 	if s.commentMQ != nil &&
 		s.commentMQ.Publish(ctx, comment.Username, comment.VideoID, comment.AuthorID, comment.Content) == nil {
+		mysqlEnqueued = true
+	}
+
+	redisEnqueued := false
+	if s.popularityMQ != nil && s.popularityMQ.Update(ctx, comment.VideoID, 1) == nil {
+		redisEnqueued = true
+	}
+
+	if mysqlEnqueued && redisEnqueued {
 		s.notifyMentions(ctx, comment)
 		return nil
 	}
-
-	// 回退：MQ 未配置或发布失败，直接写 MySQL,事务内再查一次视频
-	if err := s.repo.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Select("id").First(&Video{}, comment.VideoID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrVideoNotFound
+	// 评论入队失败：当场同步写 MySQL（事务内再查一次视频）
+	if !mysqlEnqueued {
+		if err := s.repo.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Select("id").First(&Video{}, comment.VideoID).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrVideoNotFound
+				}
+				return err
 			}
+			if err := tx.Create(comment).Error; err != nil {
+				return fmt.Errorf("create comment: %w", err)
+			}
+			return tx.Model(&Video{}).Where("id = ?", comment.VideoID).
+				UpdateColumn("popularity", gorm.Expr("popularity + 1")).Error
+		}); err != nil {
 			return err
 		}
-		if err := tx.Create(comment).Error; err != nil {
-			return fmt.Errorf("create comment: %w", err)
-		}
-		return tx.Model(&Video{}).Where("id = ?", comment.VideoID).
-			UpdateColumn("popularity", gorm.Expr("popularity + 1")).Error
-	}); err != nil {
-		return err
+	}
+
+	if !redisEnqueued {
+		UpdatePopularityCache(ctx, s.cache, comment.VideoID, 1)
 	}
 	s.notifyMentions(ctx, comment)
 	return nil

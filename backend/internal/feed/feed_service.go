@@ -586,3 +586,52 @@ func buildListByFollowingResponse(
 		HasMore:   hasMore,
 	}
 }
+
+func buildFeedItemsWithSeconds(videos []*video.Video, liked map[uint]bool) []FeedVideoItem {
+	items := make([]FeedVideoItem, 0, len(videos))
+	for _, v := range videos {
+		items = append(items, FeedVideoItem{
+			ID: v.ID,
+			Author: FeedAuthor{
+				ID:       v.AuthorID,
+				Username: v.Username,
+			},
+			Title:       v.Title,
+			Description: v.Description,
+			PlayURL:     v.PlayURL,
+			CoverURL:    v.CoverURL,
+			CreateTime:  v.CreateTime.Unix(),
+			LikesCount:  v.LikesCount,
+			IsLiked:     liked[v.ID],
+		})
+	}
+	return items
+}
+
+func (fs *FeedService) ListLikesCount(
+	ctx context.Context,
+	limit int,
+	cursor *LikesCountCursor,
+	viewerAccountID uint,
+) (*ListLikesCountResponse, error) {
+	videos, err := fs.repo.ListLikesCountWithCursor(ctx, limit, cursor)
+	if err != nil {
+		return nil, err
+	}
+
+	liked := fs.likedBy(ctx, viewerAccountID, videos)
+	resp := &ListLikesCountResponse{
+		VideoList: buildFeedItemsWithSeconds(videos, liked),
+		HasMore:   len(videos) == limit,
+	}
+
+	if len(videos) > 0 {
+		last := videos[len(videos)-1]
+		nextLikesCountBefore := last.LikesCount
+		nextIDBefore := last.ID
+		resp.NextLikesCountBefore = &nextLikesCountBefore
+		resp.NextIDBefore = &nextIDBefore
+	}
+
+	return resp, nil
+}

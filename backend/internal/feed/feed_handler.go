@@ -77,3 +77,59 @@ func (fh *FeedHandler) ListByFollowing(c *gin.Context) {
 
 	c.JSON(http.StatusOK, resp)
 }
+
+func (fh *FeedHandler) ListLikesCount(c *gin.Context) {
+	var req ListLikesCountRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
+		return
+	}
+
+	limit := req.Limit
+	if limit <= 0 || limit > MaxFeedLimit {
+		limit = DefaultFeedLimit
+	}
+
+	var cursor *LikesCountCursor
+	if req.LikesCountBefore != nil || req.IDBefore != nil {
+		if req.LikesCountBefore == nil || req.IDBefore == nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "likes_count_before and id_before must be provided together",
+			})
+			return
+		}
+
+		likesCountBefore := *req.LikesCountBefore
+		idBefore := *req.IDBefore
+
+		if likesCountBefore < 0 {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "invalid cursor: likes_count_before must be >= 0",
+			})
+			return
+		}
+		if idBefore == 0 {
+			if likesCountBefore != 0 {
+				c.JSON(http.StatusBadRequest, gin.H{
+					"error": "invalid cursor: id_before must be > 0",
+				})
+				return
+			}
+		} else {
+			cursor = &LikesCountCursor{
+				LikesCount: likesCountBefore,
+				ID:         idBefore,
+			}
+		}
+	}
+
+	viewerAccountID := c.GetUint("accountID") // SoftJWTAuth 通过才有值，匿名为 0
+	resp, err := fh.service.ListLikesCount(c.Request.Context(), limit, cursor, viewerAccountID)
+	if err != nil {
+		log.Printf("list likes count feed failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list likes count feed"})
+		return
+	}
+
+	c.JSON(http.StatusOK, resp)
+}

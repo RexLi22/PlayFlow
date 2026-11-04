@@ -97,3 +97,29 @@ func (repo *FeedRepo) ListByFollowing(
 	}
 	return videos, nil
 }
+
+func (repo *FeedRepo) ListLikesCountWithCursor(
+	ctx context.Context,
+	limit int,
+	cursor *LikesCountCursor,
+) ([]*video.Video, error) {
+	videos := make([]*video.Video, 0, limit)
+
+	query := repo.db.WithContext(ctx).
+		Model(&video.Video{}).
+		Order("likes_count DESC, id DESC")
+
+	if cursor != nil {
+		query = query.Where(
+			"(likes_count < ?) OR (likes_count = ? AND id < ?)",
+			cursor.LikesCount,
+			cursor.LikesCount,
+			cursor.ID,
+		)
+	}
+
+	if err := query.Limit(limit).Find(&videos).Error; err != nil {
+		return nil, fmt.Errorf("list videos by likes count: %w", err)
+	}
+	return videos, nil
+}

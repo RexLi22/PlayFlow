@@ -76,6 +76,30 @@ func (c *Client) ZAdd(
 	return c.rdb.ZAdd(ctx, key, redis.Z{Score: score, Member: member}).Err()
 }
 
+// ZincrBy 对有序集合（Sorted Set）中指定成员的分数（score）进行增量操作
+// key 不存在：会创建一个新的有序集合，并将指定的 member 作为该集合的唯一成员，其初始分数即为 increment 的值
+// key 存在，但 member 不存在：会将该 member 添加到集合中，分数同样为 increment（相当于其原分数为 0.0）
+// key 存在，但类型不是有序集合：此时命令会返回一个错误，而不会执行创建操作。
+func (c *Client) ZincrBy(
+	ctx context.Context,
+	key string,
+	member string,
+	increment float64,
+) error {
+	if c == nil || c.rdb == nil {
+		return errors.New("redis client not initialized")
+	}
+	return c.rdb.ZIncrBy(ctx, key, increment, member).Err()
+}
+
+// Expire 为指定的 key 设置过期时间
+func (c *Client) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	if c == nil || c.rdb == nil {
+		return errors.New("redis client not initialized")
+	}
+	return c.rdb.Expire(ctx, key, ttl).Err()
+}
+
 // ZRemRangeByRank 按排名删区间。0 到 -1001 表示"从最小 score 开始，删到倒数第 1001 个"，也就是只留最近 1000 条。
 func (c *Client) ZRemRangeByRank(
 	ctx context.Context,

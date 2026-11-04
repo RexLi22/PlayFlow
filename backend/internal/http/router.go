@@ -19,7 +19,8 @@ func SetRouter(database *gorm.DB,
 	cache *redis2.Client,
 	likeMQ *rabbitmq.LikeMQ,
 	commentMQ *rabbitmq.CommentMQ,
-	socialMQ *rabbitmq.SocialMQ) *gin.Engine {
+	socialMQ *rabbitmq.SocialMQ,
+	popularityMQ *rabbitmq.PopularityMQ) *gin.Engine {
 	r := gin.Default()
 	//设置 multipart 文件解析的内存阈值
 	r.MaxMultipartMemory = 8 << 20
@@ -94,7 +95,7 @@ func SetRouter(database *gorm.DB,
 	protectedVideoGroup.POST("/publish", videoHandler.PublishVideo)
 
 	likeRepository := video.NewLikeRepo(database)
-	likeService := video.NewLikeService(likeRepository, videoRepository, cache, likeMQ)
+	likeService := video.NewLikeService(likeRepository, videoRepository, cache, likeMQ, popularityMQ)
 	likeHandler := video.NewLikeHandler(likeService)
 
 	likeGroup := r.Group("/like")
@@ -105,7 +106,7 @@ func SetRouter(database *gorm.DB,
 	protectedLikeGroup.GET("/isLiked", likeHandler.IsLiked)
 
 	commentRepository := video.NewCommentRepo(database)
-	commentService := video.NewCommentService(commentRepository, videoRepository, commentMQ)
+	commentService := video.NewCommentService(commentRepository, videoRepository, cache, commentMQ, popularityMQ)
 	commentHandler := video.NewCommentHandler(commentService, accountService)
 
 	commentGroup := r.Group("/comment")
@@ -135,6 +136,7 @@ func SetRouter(database *gorm.DB,
 	feedGroup := r.Group("/feed")
 	feedGroup.Use(jwt.SoftJWTAuth(accountRepository, cache))
 	feedGroup.POST("/listLatest", feedHandler.ListLatest)
+	feedGroup.POST("/listLikesCount", feedHandler.ListLikesCount)
 
 	protectedFeedGroup := feedGroup.Group("")
 	protectedFeedGroup.Use(jwt.JWTAuth(accountRepository, cache))
