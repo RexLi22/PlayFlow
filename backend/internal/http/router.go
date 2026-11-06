@@ -84,6 +84,7 @@ func SetRouter(database *gorm.DB,
 	videoRepository := video.NewVideoRepo(database)
 	videoService := video.NewVideoService(videoRepository)
 	videoHandler := video.NewVideoHandler(videoService)
+	chunkHandler := video.NewChunkUploadHandler(cache)
 
 	videoGroup := r.Group("/video")
 	videoGroup.POST("/getDetail", videoHandler.GetVideoDetail)
@@ -93,6 +94,11 @@ func SetRouter(database *gorm.DB,
 	protectedVideoGroup.POST("/uploadVideo", videoHandler.UploadVideo)
 	protectedVideoGroup.POST("/uploadCover", videoHandler.UploadCover)
 	protectedVideoGroup.POST("/publish", videoHandler.PublishVideo)
+
+	protectedVideoGroup.POST("/chunk/init", chunkHandler.InitChunkUpload)
+	protectedVideoGroup.POST("/chunk/upload", chunkHandler.UploadChunk)
+	protectedVideoGroup.POST("/chunk/status", chunkHandler.ChunkStatus)
+	protectedVideoGroup.POST("/chunk/complete", chunkHandler.CompleteChunkUpload)
 
 	likeRepository := video.NewLikeRepo(database)
 	likeService := video.NewLikeService(likeRepository, videoRepository, cache, likeMQ, popularityMQ)
