@@ -635,3 +635,136 @@ func (fs *FeedService) ListLikesCount(
 
 	return resp, nil
 }
+
+func (fs *FeedService) ListByPopularity(
+	ctx context.Context,
+	limit int,
+	reqAsOf int64,
+	offset int,
+	viewerAccountID uint,
+	latestPopularity int64,
+	latestBefore time.Time,
+	latestIDBefore uint,
+) (*ListByPopularityResponse, error) {
+	// 路径 A：Redis 热榜（as_of + offset 稳定分页）
+	if fs.cache != nil {
+		asOf := time.Now().UTC().Truncate(time.Minute) //取当前 UTC 时间，并向下取整到整分钟（秒和纳秒归零）
+		if reqAsOf > 0 {
+			asOf = time.Unix(reqAsOf, 0).UTC().Truncate(time.Minute)
+		}
+
+		const win = 60
+		keys := make([]string, 0, win)
+		for i := 0; i < win; i++ {
+			keys = append(keys, fs.cache.Key(
+				"hot:video:1m:%s",
+				asOf.Add(-time.Duration(i)*time.Minute).Format("200601021504"),
+			))
+		}
+		// 同一个 as_of 的合并快照，翻页时复用；只留 2 分钟
+		dest := fs.cache.Key("hot:video:merge:1m:%s", asOf.Format("200601021504"))
+		opCtx, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
+		defer cancel()
+
+		exists, _ := fs.cache.Exists(opCtx, dest)
+		if !exists {
+			_ = fs.cache.ZUnionStore(opCtx, dest, keys, "SUM")
+			_ = fs.cache.Expire(opCtx, dest, 2*time.Minute)
+		}
+
+		start := int64(offset)
+		stop := start + int64(limit) - 1
+		members, err := fs.cache.ZRevRange(opCtx, dest, start, stop)
+
+		// 翻到快照末尾：返回空页，保留 as_of 供客户端识别
+		if err == nil && len(members) == 0 && offset > 0 {
+			return &ListByPopularityResponse{
+				VideoList:  []FeedVideoItem{},
+				AsOf:       asOf.Unix(),
+				NextOffset: offset,
+				HasMore:    false,
+			}, nil
+		}
+
+		if err == nil && len(members) > 0 {
+			ids := make([]uint, 0, len(members))
+			for _, m := range members {
+				u, parseErr := strconv.ParseUint(m, 10, 64)
+				if parseErr == nil && u > 0 {
+					ids = append(ids, uint(u))
+				}
+			}
+
+			videos, loadErr := fs.repo.GetByIDs(ctx, ids)
+			if loadErr == nil {
+				byID := make(map[uint]*video.Video, len(videos))
+				for _, v := range videos {
+					byID[v.ID] = v
+				}
+				ordered := make([]*video.Video, 0, len(ids))
+				for _, id := range ids {
+					if v := byID[id]; v != nil {
+						ordered = append(ordered, v)
+					}
+				}
+
+				liked := fs.likedBy(ctx, viewerAccountID, ordered)
+				items := buildFeedItemsWithSeconds(ordered, liked)
+				resp := &ListByPopularityResponse{
+					VideoList:  items,
+					AsOf:       asOf.Unix(),
+					NextOffset: offset + len(items),
+					HasMore:    len(items) == limit,
+				}
+				if len(ordered) > 0 {
+					last := ordered[len(ordered)-1]
+					nextPopularity := last.Popularity
+					nextBefore := last.CreateTime
+					nextID := last.ID
+					resp.NextLatestPopularity = &nextPopularity
+					resp.NextLatestBefore = &nextBefore
+					resp.NextLatestIDBefore = &nextID
+				}
+				return resp, nil
+			}
+		}
+	}
+	// 路径 B：MySQL 回退
+	videos, err := fs.repo.ListByPopularity(ctx, limit, latestPopularity, latestBefore, latestIDBefore)
+	if err != nil {
+		return nil, err
+	}
+
+	liked := fs.likedBy(ctx, viewerAccountID, videos)
+	resp := &ListByPopularityResponse{
+		VideoList:  buildFeedItemsWithSeconds(videos, liked),
+		AsOf:       0,
+		NextOffset: 0,
+		HasMore:    len(videos) == limit,
+	}
+	if len(videos) > 0 {
+		last := videos[len(videos)-1]
+		nextPopularity := last.Popularity
+		nextBefore := last.CreateTime
+		nextID := last.ID
+		resp.NextLatestPopularity = &nextPopularity
+		resp.NextLatestBefore = &nextBefore
+		resp.NextLatestIDBefore = &nextID
+	}
+	return resp, nil
+}
+
+func (fs *FeedService) ListByTag(
+	ctx context.Context,
+	tagName string,
+	limit int,
+	viewerAccountID uint,
+) ([]FeedVideoItem, error) {
+	videos, err := fs.repo.ListByTag(ctx, tagName, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	liked := fs.likedBy(ctx, viewerAccountID, videos)
+	return buildFeedItemsWithSeconds(videos, liked), nil
+}

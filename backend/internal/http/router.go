@@ -137,6 +137,8 @@ func SetRouter(database *gorm.DB,
 	feedGroup.Use(jwt.SoftJWTAuth(accountRepository, cache))
 	feedGroup.POST("/listLatest", feedHandler.ListLatest)
 	feedGroup.POST("/listLikesCount", feedHandler.ListLikesCount)
+	feedGroup.POST("/listByPopularity", feedHandler.ListByPopularity)
+	feedGroup.POST("/listByTag", feedHandler.ListByTag)
 
 	protectedFeedGroup := feedGroup.Group("")
 	protectedFeedGroup.Use(jwt.JWTAuth(accountRepository, cache))

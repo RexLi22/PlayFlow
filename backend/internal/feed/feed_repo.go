@@ -123,3 +123,54 @@ func (repo *FeedRepo) ListLikesCountWithCursor(
 	}
 	return videos, nil
 }
+
+func (repo *FeedRepo) ListByPopularity(
+	ctx context.Context,
+	limit int,
+	popularityBefore int64,
+	timeBefore time.Time,
+	idBefore uint,
+) ([]*video.Video, error) {
+	videos := make([]*video.Video, 0, limit)
+
+	query := repo.db.WithContext(ctx).
+		Model(&video.Video{}).
+		Order("popularity DESC, create_time DESC, id DESC")
+
+	// 只有游标完整时才加过滤（popularity 允许为 0，所以不能用零值判断）
+	if !timeBefore.IsZero() && idBefore > 0 {
+		query = query.Where(
+			"(popularity < ?) OR (popularity = ? AND create_time < ?) OR (popularity = ? AND create_time = ? AND id < ?)",
+			popularityBefore,
+			popularityBefore, timeBefore,
+			popularityBefore, timeBefore, idBefore,
+		)
+	}
+
+	if err := query.Limit(limit).Find(&videos).Error; err != nil {
+		return nil, fmt.Errorf("list videos by popularity: %w", err)
+	}
+	return videos, nil
+}
+
+func (repo *FeedRepo) ListByTag(
+	ctx context.Context,
+	tagName string,
+	limit int,
+) ([]*video.Video, error) {
+	videos := make([]*video.Video, 0, limit)
+
+	err := repo.db.WithContext(ctx).
+		Model(&video.Video{}).
+		Table("videos").
+		Joins("JOIN video_tags ON video_tags.video_id = videos.id").
+		Joins("JOIN tags ON tags.id = video_tags.tag_id").
+		Where("tags.name = ?", tagName).
+		Order("videos.create_time desc").
+		Limit(limit).
+		Find(&videos).Error
+	if err != nil {
+		return nil, fmt.Errorf("list videos by tag: %w", err)
+	}
+	return videos, nil
+}

@@ -133,3 +133,89 @@ func (fh *FeedHandler) ListLikesCount(c *gin.Context) {
 
 	c.JSON(http.StatusOK, resp)
 }
+
+func (fh *FeedHandler) ListByPopularity(c *gin.Context) {
+	var req ListByPopularityRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
+		return
+	}
+
+	limit := req.Limit
+	if limit <= 0 || limit > MaxFeedLimit {
+		limit = DefaultFeedLimit
+	}
+
+	viewerAccountID := c.GetUint("accountID") // SoftJWTAuth 通过才有值
+
+	var latestPopularity int64
+	var latestBefore time.Time
+	var latestIDBefore uint
+
+	if req.LatestPopularity < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "latest_popularity must be >= 0"})
+		return
+	}
+
+	anyCursor := !req.LatestBefore.IsZero() || req.LatestIDBefore != nil
+	if anyCursor {
+		if req.LatestBefore.IsZero() || req.LatestIDBefore == nil || *req.LatestIDBefore == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "latest_before and latest_id_before must be provided together",
+			})
+			return
+		}
+		latestPopularity = req.LatestPopularity
+		latestBefore = req.LatestBefore
+		latestIDBefore = *req.LatestIDBefore
+	}
+
+	resp, err := fh.service.ListByPopularity(
+		c.Request.Context(),
+		limit,
+		req.AsOf,
+		req.Offset,
+		viewerAccountID,
+		latestPopularity,
+		latestBefore,
+		latestIDBefore,
+	)
+	if err != nil {
+		log.Printf("list popularity feed failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list popularity feed"})
+		return
+	}
+
+	c.JSON(http.StatusOK, resp)
+}
+
+func (fh *FeedHandler) ListByTag(c *gin.Context) {
+	var req struct {
+		TagName string `json:"tag_name"`
+		Limit   int    `json:"limit"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
+		return
+	}
+	if req.TagName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "tag_name is required"})
+		return
+	}
+
+	limit := req.Limit
+	if limit <= 0 || limit > MaxFeedLimit {
+		limit = DefaultFeedLimit
+	}
+
+	viewerAccountID := c.GetUint("accountID")
+
+	items, err := fh.service.ListByTag(c.Request.Context(), req.TagName, limit, viewerAccountID)
+	if err != nil {
+		log.Printf("list videos by tag failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list videos by tag"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"video_list": items})
+}

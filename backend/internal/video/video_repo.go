@@ -74,6 +74,21 @@ func (repo *VideoRepo) CreateVideoWithOutbox(
 			return fmt.Errorf("create outbox message: %w", err)
 		}
 
+		tags := ExtractTags(video.Title + " " + video.Description)
+		for _, tagName := range tags {
+			var tag Tag
+			if err := tx.Where("name = ?", tagName).
+				FirstOrCreate(&tag, Tag{Name: tagName}).Error; err != nil {
+				return fmt.Errorf("find or create tag %q: %w", tagName, err)
+			}
+			if err := tx.Create(&VideoTag{
+				VideoID: video.ID,
+				TagID:   tag.ID,
+			}).Error; err != nil {
+				return fmt.Errorf("create video tag %q: %w", tagName, err)
+			}
+		}
+
 		return nil
 	})
 	if err != nil {

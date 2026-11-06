@@ -187,3 +187,35 @@ func (c *Client) ZRevRangeByScoreWithScores(
 	}
 	return members, nil
 }
+
+func (c *Client) Exists(ctx context.Context, key string) (bool, error) {
+	if c == nil || c.rdb == nil {
+		return false, errors.New("redis client not initialized")
+	}
+	n, err := c.rdb.Exists(ctx, key).Result()
+	return n > 0, err
+}
+
+// ZUnionStore 把多个有序集合（Sorted Set）按指定聚合方式求并集，结果存入目标 key dst
+func (c *Client) ZUnionStore(
+	ctx context.Context,
+	dst string,
+	keys []string,
+	aggregate string,
+) error {
+	if c == nil || c.rdb == nil {
+		return errors.New("redis client not initialized")
+	}
+	return c.rdb.ZUnionStore(ctx, dst, &redis.ZStore{
+		Keys:      keys,
+		Aggregate: aggregate, //聚合方式："SUM" / "MIN" / "MAX"
+	}).Err()
+}
+
+// ZRevRange 按 score 从高到低取出有序集合中指定排名区间内的成员（只返回 member，不返回 score）
+func (c *Client) ZRevRange(ctx context.Context, key string, start, stop int64) ([]string, error) {
+	if c == nil || c.rdb == nil {
+		return nil, errors.New("redis client not initialized")
+	}
+	return c.rdb.ZRevRange(ctx, key, start, stop).Result()
+}
