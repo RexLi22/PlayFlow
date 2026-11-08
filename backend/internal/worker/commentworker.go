@@ -3,133 +3,117 @@ package worker
 import (
 	"context"
 	"encoding/json"
-	"feed-video/internal/middleware/rabbitmq"
-	"feed-video/internal/video"
+	"errors"
 	"log"
 	"strings"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
+
+	"feed-video/internal/middleware/rabbitmq"
+	"feed-video/internal/video"
 )
 
-const commentMaxRetries = 3
-
-// StartCommentConsumer 消费评论事件，把评论落到 MySQL 并给视频热度 +1。
-func StartCommentConsumer(
-	rmq *rabbitmq.Client,
-	commentRepo *video.CommentRepo,
-	videoRepo *video.VideoRepo,
-	queueName string,
-) {
-	if rmq == nil || commentRepo == nil || videoRepo == nil {
-		log.Printf("Comment consumer disabled: rabbitmq or repositories are not initialized")
-		return
-	}
-
-	go func() {
-		for {
-			ch, err := rmq.NewChannel()
-			if err != nil {
-				log.Printf("comment consumer: create channel failed: %v, retry in 5s", err)
-				time.Sleep(5 * time.Second)
-				continue
-			}
-
-			if err := ch.Qos(10, 0, false); err != nil {
-				log.Printf("comment consumer: set qos failed: %v", err)
-			}
-
-			deliveries, err := ch.Consume(queueName, "", false, false, false, false, nil)
-			if err != nil {
-				log.Printf("comment consumer: register consume failed: %v, retry in 5s", err)
-				if closeErr := ch.Close(); closeErr != nil {
-					log.Printf("comment consumer: close channel failed: %v", closeErr)
-				}
-				time.Sleep(5 * time.Second)
-				continue
-			}
-
-			log.Printf("comment consumer ready: queue=%s", queueName)
-
-			for delivery := range deliveries {
-				handleCommentDelivery(commentRepo, videoRepo, delivery)
-			}
-
-			if closeErr := ch.Close(); closeErr != nil {
-				log.Printf("comment consumer: close channel failed: %v", closeErr)
-			}
-
-			log.Printf("comment consumer: channel closed, retry in 5s")
-			time.Sleep(5 * time.Second)
-		}
-	}()
+// CommentWorker 消费评论发表/删除事件，把评论落到 MySQL 并给视频热度 +1。
+type CommentWorker struct {
+	ch       *amqp.Channel
+	comments *video.CommentRepo
+	videos   *video.VideoRepo
+	queue    string
 }
 
-func handleCommentDelivery(
-	commentRepo *video.CommentRepo,
-	videoRepo *video.VideoRepo,
-	delivery amqp.Delivery) {
+func NewCommentWorker(
+	ch *amqp.Channel,
+	comments *video.CommentRepo,
+	videos *video.VideoRepo,
+	queue string,
+) *CommentWorker {
+	return &CommentWorker{ch: ch, comments: comments, videos: videos, queue: queue}
+}
+
+func (w *CommentWorker) Run(ctx context.Context) error {
+	if w == nil || w.ch == nil || w.comments == nil || w.videos == nil {
+		return errors.New("comment worker is not initialized")
+	}
+	if w.queue == "" {
+		return errors.New("queue is required")
+	}
+
+	deliveries, err := w.ch.Consume(
+		w.queue,
+		"",
+		false,
+		false,
+		false,
+		false,
+		nil,
+	)
+	if err != nil {
+		return err
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case d, ok := <-deliveries:
+			if !ok {
+				return errors.New("deliveries channel closed")
+			}
+			w.handleDelivery(ctx, d)
+		}
+	}
+}
+
+func (w *CommentWorker) handleDelivery(ctx context.Context, d amqp.Delivery) {
+	const maxRetries = 3
+	for i := 0; i <= maxRetries; i++ {
+		select {
+		case <-ctx.Done():
+			_ = d.Nack(false, true)
+			return
+		default:
+		}
+		if err := w.process(ctx, d.Body); err != nil {
+			if i >= maxRetries {
+				log.Printf("comment worker: 重试 %d 次后仍失败, 丢弃: %v", maxRetries, err)
+				_ = d.Ack(false)
+				return
+			}
+			wait := time.Duration(1<<uint(i)) * time.Second
+			log.Printf("comment worker: 处理失败, %v 后重试 (%d/%d): %v", wait, i+1, maxRetries, err)
+			time.Sleep(wait)
+			continue
+		}
+		_ = d.Ack(false)
+		return
+	}
+}
+
+func (w *CommentWorker) process(ctx context.Context, body []byte) error {
 	var event rabbitmq.CommentEvent
-	if err := json.Unmarshal(delivery.Body, &event); err != nil {
-		log.Printf("comment consumer: decode event failed: %v", err)
-		delivery.Ack(false) // 坏消息丢弃，避免无限重投
-		return
+	if err := json.Unmarshal(body, &event); err != nil {
+		// 解析事件失败，直接丢弃
+		return nil
 	}
-	for i := 0; i <= commentMaxRetries; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		applyErr := applyCommentEvent(ctx, commentRepo, videoRepo, &event)
-		cancel()
 
-		if applyErr == nil {
-			delivery.Ack(false)
-			return
-		}
-		if i >= commentMaxRetries {
-			log.Printf(
-				"comment consumer: retry %d times failed, drop: event_id=%s err=%v",
-				commentMaxRetries, event.EventID, applyErr,
-			)
-			delivery.Ack(false)
-			return
-		}
-
-		wait := time.Duration(1<<uint(i)) * time.Second
-		log.Printf(
-			"comment consumer: apply failed, retry in %v (%d/%d): event_id=%s err=%v",
-			wait, i+1, commentMaxRetries, event.EventID, applyErr,
-		)
-		time.Sleep(wait)
-	}
-}
-
-func applyCommentEvent(
-	ctx context.Context,
-	commentRepo *video.CommentRepo,
-	videoRepo *video.VideoRepo,
-	event *rabbitmq.CommentEvent,
-) error {
 	switch event.Action {
 	case "publish":
-		return applyCommentPublish(ctx, commentRepo, videoRepo, event)
+		return w.applyPublish(ctx, &event)
 	case "delete":
-		return applyCommentDelete(ctx, commentRepo, event)
+		return w.applyDelete(ctx, &event)
 	default:
-		log.Printf("comment consumer: unknown action %q, drop", event.Action)
+		log.Printf("comment worker: unknown action %q, drop", event.Action)
 		return nil
 	}
 }
 
-func applyCommentPublish(
-	ctx context.Context,
-	commentRepo *video.CommentRepo,
-	videoRepo *video.VideoRepo,
-	event *rabbitmq.CommentEvent,
-) error {
+func (w *CommentWorker) applyPublish(ctx context.Context, event *rabbitmq.CommentEvent) error {
 	if event.VideoID == 0 || event.AuthorID == 0 || strings.TrimSpace(event.Content) == "" {
 		return nil
 	}
 
-	exists, err := videoRepo.IsExist(ctx, event.VideoID)
+	exists, err := w.videos.IsExist(ctx, event.VideoID)
 	if err != nil {
 		return err
 	}
@@ -143,28 +127,23 @@ func applyCommentPublish(
 		AuthorID: event.AuthorID,
 		Content:  strings.TrimSpace(event.Content),
 	}
-	if err := commentRepo.CreateComment(ctx, comment); err != nil {
+	if err := w.comments.CreateComment(ctx, comment); err != nil {
 		return err
 	}
-	return videoRepo.ChangePopularity(ctx, event.VideoID, 1)
+	return w.videos.ChangePopularity(ctx, event.VideoID, 1)
 }
 
-func applyCommentDelete(
-	ctx context.Context,
-	commentRepo *video.CommentRepo,
-	event *rabbitmq.CommentEvent,
-) error {
+func (w *CommentWorker) applyDelete(ctx context.Context, event *rabbitmq.CommentEvent) error {
 	if event.CommentID == 0 {
 		return nil
 	}
 
-	comment, err := commentRepo.GetByID(ctx, event.CommentID)
+	comment, err := w.comments.GetByID(ctx, event.CommentID)
 	if err != nil {
 		return err
 	}
 	if comment == nil {
 		return nil
 	}
-
-	return commentRepo.DeleteComment(ctx, comment)
+	return w.comments.DeleteComment(ctx, comment)
 }

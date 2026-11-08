@@ -141,3 +141,7 @@ func (s *LikeService) IsLiked(ctx context.Context, accountID, videoID uint) (boo
 	}
 	return s.likeRepo.IsLiked(ctx, accountID, videoID)
 }
+
+func (s *LikeService) ListLikedVideos(ctx context.Context, accountID uint) ([]Video, error) {
+	return s.likeRepo.ListLikedVideos(ctx, accountID)
+}

@@ -9,8 +9,6 @@ import (
 	"feed-video/internal/http"
 	"feed-video/internal/middleware/rabbitmq"
 	"feed-video/internal/middleware/redis"
-	"feed-video/internal/social"
-	"feed-video/internal/video"
 	"feed-video/internal/worker"
 	"fmt"
 	"log"
@@ -204,22 +202,7 @@ func run() error {
 	worker.StartOutboxPoller(database, tmq)
 	worker.StartTimelineConsumer(cache, rmq, "video.timeline.update.queue")
 
-	likeRepo := video.NewLikeRepo(database)
-	videoRepo := video.NewVideoRepo(database)
-	likeWorkerService := video.NewLikeService(likeRepo, videoRepo, cache, nil, nil)
-	worker.StartLikeConsumer(rmq, likeWorkerService, rabbitmq.LikeQueueName)
-
-	commentRepo := video.NewCommentRepo(database)
-	worker.StartCommentConsumer(rmq, commentRepo, videoRepo, rabbitmq.CommentQueueName)
-
-	socialRepo := social.NewSocialRepo(database)
-	worker.StartSocialConsumer(rmq, socialRepo, rabbitmq.SocialQueueName)
-
-	if cache != nil {
-		worker.StartPopularityConsumer(rmq, cache, rabbitmq.PopularityQueueName)
-	}
-
-	r := http.SetRouter(database, cache, likeMQ, commentMQ, socialMQ, popularityMQ)
+	r := http.SetRouter(database, cache, rmq, likeMQ, commentMQ, socialMQ, popularityMQ)
 	log.Printf("API starting on :%d", port)
 	//strconv.Itoa将整数（Integer）转换成字符串（String）
 	addr := ":" + strconv.Itoa(port)

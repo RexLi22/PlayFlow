@@ -3,6 +3,7 @@ package db
 import (
 	"feed-video/internal/account"
 	"feed-video/internal/config"
+	"feed-video/internal/message"
 	"feed-video/internal/social"
 	"feed-video/internal/video"
 	"fmt"
@@ -35,5 +36,5 @@ func CloseDB(db *gorm.DB) error {
 func AutoMigrate(db *gorm.DB) error {
 	return db.AutoMigrate(&account.Account{}, &video.Video{}, &video.OutboxMsg{},
 		&video.Like{}, &video.Comment{}, &video.Notification{}, &social.Social{},
-		&video.VideoTag{}, &video.Tag{})
+		&video.VideoTag{}, &video.Tag{}, &message.Message{})
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"feed-video/internal/config"
 	"fmt"
+	"log"
 	"strconv"
 	"time"
 
@@ -73,19 +74,26 @@ func DeclareTopic(ch *amqp.Channel, exchange string, queue string, bindingKey st
 		false, // autoDelete
 		false, // exclusive：不独占，允许其他连接消费
 		false, // noWait
-		nil,
+		amqp.Table{"x-dead-letter-exchange": DLXExchange},
 	)
 	if err != nil {
 		return err
 	}
 
-	return ch.QueueBind(
+	if err := ch.QueueBind(
 		q.Name,
 		bindingKey,
 		exchange,
 		false,
 		nil,
-	)
+	); err != nil {
+		return err
+	}
+
+	if err := DeclareDLX(ch, queue); err != nil {
+		log.Printf("DLX declare failed for %s: %v", queue, err)
+	}
+	return nil
 }
 
 // PublishJSON 把 payload 序列化成 JSON 后按持久化方式投递。

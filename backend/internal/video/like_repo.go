@@ -95,6 +95,25 @@ func (repo *LikeRepo) IsLiked(ctx context.Context, accountID, videoID uint) (boo
 	return count > 0, nil
 }
 
+// ListLikedVideos 返回该账号点赞过的视频，按点赞时间倒序，最多 200 条。
+func (repo *LikeRepo) ListLikedVideos(ctx context.Context, accountID uint) ([]Video, error) {
+	var videos []Video
+	if accountID == 0 {
+		return videos, nil
+	}
+	if err := repo.db.WithContext(ctx).
+		Model(&Video{}).
+		Select("videos.*").
+		Joins("JOIN likes ON likes.video_id = videos.id").
+		Where("likes.account_id = ?", accountID).
+		Order("likes.created_at desc").
+		Limit(200).
+		Find(&videos).Error; err != nil {
+		return nil, err
+	}
+	return videos, nil
+}
+
 // BatchLiked 批量查询"这些视频里哪些被该账号赞过"，一次 IN 查询，避免 N+1。
 func (repo *LikeRepo) BatchLiked(ctx context.Context, accountID uint, videoIDs []uint) (map[uint]bool, error) {
 	liked := make(map[uint]bool, len(videoIDs))

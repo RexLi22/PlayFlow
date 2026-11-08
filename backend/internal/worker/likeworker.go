@@ -3,88 +3,104 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"time"
+
+	amqp "github.com/rabbitmq/amqp091-go"
 
 	"feed-video/internal/middleware/rabbitmq"
 	"feed-video/internal/video"
 )
 
-// StartLikeConsumer 消费点赞/取消事件，把关系与计数落到 MySQL。
-func StartLikeConsumer(
-	rmq *rabbitmq.Client,
-	likeService *video.LikeService,
-	queueName string,
-) {
-	if rmq == nil || likeService == nil {
-		log.Printf("Like consumer disabled: rabbitmq or like service is not initialized")
-		return
+// LikeWorker 消费点赞/取消点赞事件，把关系与计数落到 MySQL。
+// 依赖保持项目的 LikeService（事务封装在 LikeRepo 里），只把形态改成原版的结构体 + Run。
+type LikeWorker struct {
+	ch      *amqp.Channel
+	service *video.LikeService
+	queue   string
+}
+
+func NewLikeWorker(ch *amqp.Channel, service *video.LikeService, queue string) *LikeWorker {
+	return &LikeWorker{ch: ch, service: service, queue: queue}
+}
+
+func (w *LikeWorker) Run(ctx context.Context) error {
+	if w == nil || w.ch == nil || w.service == nil {
+		return errors.New("like worker is not initialized")
+	}
+	if w.queue == "" {
+		return errors.New("queue is required")
 	}
 
-	go func() {
-		for {
-			ch, err := rmq.NewChannel()
-			if err != nil {
-				log.Printf("like consumer: create channel failed: %v, retry in 5s", err)
-				time.Sleep(5 * time.Second)
-				continue
+	deliveries, err := w.ch.Consume(
+		w.queue,
+		"",
+		false,
+		false,
+		false,
+		false,
+		nil,
+	)
+	if err != nil {
+		return err
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case d, ok := <-deliveries:
+			if !ok {
+				return errors.New("deliveries channel closed")
 			}
-
-			if err := ch.Qos(10, 0, false); err != nil {
-				log.Printf("like consumer: set qos failed: %v", err)
-			}
-
-			deliveries, err := ch.Consume(queueName, "", false, false, false, false, nil)
-			if err != nil {
-				log.Printf("like consumer: register consume failed: %v, retry in 5s", err)
-				if closeErr := ch.Close(); closeErr != nil {
-					log.Printf("like consumer: close channel failed: %v", closeErr)
-				}
-				time.Sleep(5 * time.Second)
-				continue
-			}
-
-			log.Printf("like consumer ready: queue=%s", queueName)
-
-			for delivery := range deliveries {
-				var event rabbitmq.LikeEvent
-				if err := json.Unmarshal(delivery.Body, &event); err != nil {
-					log.Printf("like consumer: decode event failed: %v", err)
-					delivery.Ack(false) // 坏消息丢弃，避免无限重投
-					continue
-				}
-
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-
-				var applyErr error
-				switch event.Action {
-				case "like":
-					applyErr = likeService.ApplyLike(ctx, event.UserID, event.VideoID)
-				case "unlike":
-					applyErr = likeService.ApplyUnlike(ctx, event.UserID, event.VideoID)
-				default:
-					log.Printf("like consumer: unknown action %q, drop", event.Action)
-				}
-
-				if applyErr != nil {
-					log.Printf(
-						"like consumer: apply failed: action=%s user_id=%d video_id=%d err=%v",
-						event.Action, event.UserID, event.VideoID, applyErr,
-					)
-					delivery.Nack(false, true) // 重新入队，稍后重试
-					cancel()
-					continue
-				}
-
-				delivery.Ack(false)
-				cancel()
-			}
-
-			if closeErr := ch.Close(); closeErr != nil {
-				log.Printf("like consumer: close channel failed: %v", closeErr)
-			}
-			log.Printf("like consumer: channel closed, retry in 5s")
-			time.Sleep(5 * time.Second)
+			w.handleDelivery(ctx, d)
 		}
-	}()
+	}
+}
+
+func (w *LikeWorker) handleDelivery(ctx context.Context, d amqp.Delivery) {
+	const maxRetries = 3
+	for i := 0; i <= maxRetries; i++ {
+		select {
+		case <-ctx.Done():
+			_ = d.Nack(false, true)
+			return
+		default:
+		}
+		if err := w.process(ctx, d.Body); err != nil {
+			if i >= maxRetries {
+				log.Printf("like worker: 重试 %d 次后仍失败, 丢弃: %v", maxRetries, err)
+				_ = d.Ack(false)
+				return
+			}
+			wait := time.Duration(1<<uint(i)) * time.Second
+			log.Printf("like worker: 处理失败, %v 后重试 (%d/%d): %v", wait, i+1, maxRetries, err)
+			time.Sleep(wait)
+			continue
+		}
+		_ = d.Ack(false)
+		return
+	}
+}
+
+func (w *LikeWorker) process(ctx context.Context, body []byte) error {
+	var event rabbitmq.LikeEvent
+	if err := json.Unmarshal(body, &event); err != nil {
+		// 解析事件失败，直接丢弃
+		return nil
+	}
+	if event.UserID == 0 || event.VideoID == 0 {
+		return nil
+	}
+
+	switch event.Action {
+	case "like":
+		return w.service.ApplyLike(ctx, event.UserID, event.VideoID)
+	case "unlike":
+		return w.service.ApplyUnlike(ctx, event.UserID, event.VideoID)
+	default:
+		log.Printf("like worker: unknown action %q, drop", event.Action)
+		return nil
+	}
 }

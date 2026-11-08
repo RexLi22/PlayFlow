@@ -238,6 +238,25 @@ func (vh *VideoHandler) PublishVideo(c *gin.Context) {
 	c.JSON(http.StatusOK, video)
 }
 
+func (vh *VideoHandler) ListByAuthorID(c *gin.Context) {
+	var req ListByAuthorIDRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
+		return
+	}
+
+	videos, err := vh.service.ListByAuthorID(c.Request.Context(), req.AuthorID)
+	if err != nil {
+		log.Printf("list videos by author failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list videos"})
+		return
+	}
+	if videos == nil {
+		videos = []Video{}
+	}
+	c.JSON(http.StatusOK, videos)
+}
+
 func (vh *VideoHandler) GetVideoDetail(c *gin.Context) {
 	var req GetVideoDetailRequest
 	if err := c.ShouldBindJSON(&req); err != nil {

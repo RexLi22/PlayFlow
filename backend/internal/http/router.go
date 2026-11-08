@@ -4,11 +4,14 @@ import (
 	"context"
 	"feed-video/internal/account"
 	"feed-video/internal/feed"
+	"feed-video/internal/message"
 	"feed-video/internal/middleware/jwt"
 	"feed-video/internal/middleware/rabbitmq"
 	redis2 "feed-video/internal/middleware/redis"
 	social2 "feed-video/internal/social"
 	"feed-video/internal/video"
+	"feed-video/internal/worker"
+	"log"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -17,6 +20,7 @@ import (
 
 func SetRouter(database *gorm.DB,
 	cache *redis2.Client,
+	rmq *rabbitmq.Client,
 	likeMQ *rabbitmq.LikeMQ,
 	commentMQ *rabbitmq.CommentMQ,
 	socialMQ *rabbitmq.SocialMQ,
@@ -68,6 +72,9 @@ func SetRouter(database *gorm.DB,
 	accountGroup := r.Group("/account")
 	accountGroup.POST("/register", accountHandler.CreateAccount)
 	accountGroup.POST("/login", accountHandler.Login)
+	accountGroup.POST("/changePassword", accountHandler.ChangePassword)
+	accountGroup.POST("/findByID", accountHandler.FindByID)
+	accountGroup.POST("/findByUsername", accountHandler.FindByUsername)
 	accountGroup.POST("/refresh", accountHandler.Refresh)
 
 	protectedAccountGroup := accountGroup.Group("")
@@ -80,13 +87,17 @@ func SetRouter(database *gorm.DB,
 		})
 	})
 	protectedAccountGroup.POST("/logout", accountHandler.Logout)
+	protectedAccountGroup.POST("/rename", accountHandler.Rename)
+	protectedAccountGroup.POST("/uploadAvatar", accountHandler.UploadAvatar)
+	protectedAccountGroup.POST("/updateProfile", accountHandler.UpdateProfile)
 
 	videoRepository := video.NewVideoRepo(database)
-	videoService := video.NewVideoService(videoRepository)
+	videoService := video.NewVideoService(videoRepository, cache)
 	videoHandler := video.NewVideoHandler(videoService)
 	chunkHandler := video.NewChunkUploadHandler(cache)
 
 	videoGroup := r.Group("/video")
+	videoGroup.POST("/listByAuthorID", videoHandler.ListByAuthorID)
 	videoGroup.POST("/getDetail", videoHandler.GetVideoDetail)
 
 	protectedVideoGroup := videoGroup.Group("")
@@ -110,6 +121,7 @@ func SetRouter(database *gorm.DB,
 	protectedLikeGroup.POST("/like", likeHandler.Like)
 	protectedLikeGroup.POST("/unlike", likeHandler.Unlike)
 	protectedLikeGroup.GET("/isLiked", likeHandler.IsLiked)
+	protectedLikeGroup.POST("/listMyLikedVideos", likeHandler.ListMyLikedVideos)
 
 	commentRepository := video.NewCommentRepo(database)
 	commentService := video.NewCommentService(commentRepository, videoRepository, cache, commentMQ, popularityMQ)
@@ -125,6 +137,43 @@ func SetRouter(database *gorm.DB,
 	socialRepository := social2.NewSocialRepo(database)
 	socialService := social2.NewSocialService(socialRepository, accountRepository, socialMQ, cache)
 	socialHandler := social2.NewSocialHandler(socialService)
+
+	accountGroup.POST("/getProfile", func(c *gin.Context) {
+		var req account.GetProfileRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(400, gin.H{"error": "invalid JSON request"})
+			return
+		}
+		if req.AccountID == 0 {
+			c.JSON(400, gin.H{"error": "account_id is required"})
+			return
+		}
+
+		acc, err := accountService.FindByID(c.Request.Context(), req.AccountID)
+		if err != nil {
+			log.Printf("get profile: %v", err)
+			c.JSON(500, gin.H{"error": "failed to load profile"})
+			return
+		}
+
+		videoCount, _ := videoRepository.CountByAuthor(c.Request.Context(), req.AccountID)
+		totalLikes, _ := videoRepository.TotalLikesByAuthor(c.Request.Context(), req.AccountID)
+		followerCount, _ := socialRepository.CountFollowers(c.Request.Context(), req.AccountID)
+		vloggerCount, _ := socialRepository.CountVloggers(c.Request.Context(), req.AccountID)
+
+		c.JSON(200, account.GetProfileResponse{
+			Account: account.FindByIDResponse{
+				ID:        acc.ID,
+				Username:  acc.Username,
+				AvatarURL: acc.AvatarURL,
+				Bio:       acc.Bio,
+			},
+			VideoCount:    videoCount,
+			TotalLikes:    totalLikes,
+			FollowerCount: followerCount,
+			VloggerCount:  vloggerCount,
+		})
+	})
 
 	socialGroup := r.Group("/social")
 	protectedSocialGroup := socialGroup.Group("")
@@ -149,6 +198,66 @@ func SetRouter(database *gorm.DB,
 	protectedFeedGroup := feedGroup.Group("")
 	protectedFeedGroup.Use(jwt.JWTAuth(accountRepository, cache))
 	protectedFeedGroup.POST("/listByFollowing", feedHandler.ListByFollowing)
+
+	messageRepo := message.NewRepository(database)
+	messageService := message.NewService(messageRepo)
+	messageHandler := message.NewHandler(messageService)
+	messageGroup := r.Group("/message")
+	protectedMessageGroup := messageGroup.Group("")
+	protectedMessageGroup.Use(jwt.JWTAuth(accountRepository, cache))
+	protectedMessageGroup.POST("/send", messageHandler.Send)
+	protectedMessageGroup.POST("/list", messageHandler.List)
+
+	// 通知队列：复用三个业务交换机，只订阅"会产生通知"的路由键,真正的作用是新增队列和绑定
+	if rmq != nil {
+		if notifCh, err := rmq.NewChannel(); err == nil {
+			if err := rabbitmq.DeclareTopic(notifCh, "like.events", "notification.like", "like.like"); err != nil {
+				log.Printf("notification like topic init failed: %v", err)
+			}
+			if err := rabbitmq.DeclareTopic(notifCh, "comment.events", "notification.comment", "comment.publish"); err != nil {
+				log.Printf("notification comment topic init failed: %v", err)
+			}
+			if err := rabbitmq.DeclareTopic(notifCh, "social.events", "notification.social", "social.follow"); err != nil {
+				log.Printf("notification social topic init failed: %v", err)
+			}
+			notifCh.Close()
+		} else {
+			log.Printf("notification topology channel init failed: %v", err)
+		}
+	}
+
+	sseHub := worker.NewSSEHub(database)
+	notifGroup := r.Group("/notification")
+	notifGroup.Use(sseHub.SSERequireAuth())
+	sseHub.RegisterRoutes(r, notifGroup)
+
+	go func() {
+		if rmq == nil {
+			log.Printf("Notification workers disabled (MQ not available)")
+			return
+		}
+
+		hub := sseHub
+		ctx := context.Background()
+		for _, q := range []string{"notification.like", "notification.comment", "notification.social"} {
+			go func(queue string) {
+				for {
+					ch, err := rmq.NewChannel()
+					if err != nil {
+						log.Printf("notification-%s: 创建 Channel 失败: %v, 5秒后重试", queue, err)
+						time.Sleep(5 * time.Second)
+						continue
+					}
+					w := worker.NewNotificationWorker(ch, database, queue, hub)
+					if err := w.Run(ctx); err != nil {
+						log.Printf("notification-%s: %v, 5秒后重连...", queue, err)
+					}
+					ch.Close()
+					time.Sleep(5 * time.Second)
+				}
+			}(q)
+		}
+	}()
 
 	return r
 }

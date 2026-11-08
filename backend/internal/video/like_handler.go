@@ -98,3 +98,22 @@ func (lh *LikeHandler) IsLiked(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{"video_id": req.VideoID, "is_liked": liked})
 }
+
+func (lh *LikeHandler) ListMyLikedVideos(c *gin.Context) {
+	accountID := c.GetUint("accountID")
+	if accountID == 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing authenticated identity"})
+		return
+	}
+
+	videos, err := lh.service.ListLikedVideos(c.Request.Context(), accountID)
+	if err != nil {
+		log.Printf("list liked videos failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list liked videos"})
+		return
+	}
+	if videos == nil {
+		videos = []Video{}
+	}
+	c.JSON(http.StatusOK, videos)
+}

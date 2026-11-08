@@ -31,6 +31,28 @@ func (repo *AccountRepo) CreateAccount(ctx context.Context, account *Account) er
 	return err
 }
 
+// RenameWithToken 在一个事务里改用户名并写入新 token；用户名冲突返回 ErrUsernameTaken。
+func (repo *AccountRepo) RenameWithToken(ctx context.Context, id uint, newUsername, token string) error {
+	err := repo.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&Account{}).Where("id = ?", id).Update("username", newUsername)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Model(&Account{}).Where("id = ?", id).Update("token", token).Error
+	})
+	if err == nil {
+		return nil
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+		return ErrUsernameTaken
+	}
+	return err
+}
+
 func (repo *AccountRepo) FindByUsername(ctx context.Context, username string) (*Account, error) {
 	var account Account
 	if err := repo.db.WithContext(ctx).First(&account, "username = ?", username).Error; err != nil {
@@ -106,4 +128,25 @@ func (repo *AccountRepo) UpdateAccessTokenByRefresh(
 		return ErrInvalidRefreshToken
 	}
 	return nil
+}
+
+func (repo *AccountRepo) UpdateAvatar(ctx context.Context, accountID uint, avatarURL string) error {
+	return repo.db.WithContext(ctx).
+		Model(&Account{}).
+		Where("id = ?", accountID).
+		Update("avatar_url", avatarURL).Error
+}
+
+func (repo *AccountRepo) UpdateFields(ctx context.Context, id uint, updates map[string]interface{}) error {
+	return repo.db.WithContext(ctx).
+		Model(&Account{}).
+		Where("id = ?", id).
+		Updates(updates).Error
+}
+
+func (repo *AccountRepo) ChangePassword(ctx context.Context, id uint, newPassword string) error {
+	return repo.db.WithContext(ctx).
+		Model(&Account{}).
+		Where("id = ?", id).
+		Update("password", newPassword).Error
 }

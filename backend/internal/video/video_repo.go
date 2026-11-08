@@ -32,6 +32,18 @@ func (repo *VideoRepo) GetVideoByID(
 	return &video, nil
 }
 
+func (repo *VideoRepo) ListByAuthorID(ctx context.Context, authorID uint) ([]Video, error) {
+	var videos []Video
+	if err := repo.db.WithContext(ctx).
+		Where("author_id = ?", authorID).
+		Order("create_time desc").
+		Limit(200).
+		Find(&videos).Error; err != nil {
+		return nil, err
+	}
+	return videos, nil
+}
+
 func (repo *VideoRepo) IsExist(ctx context.Context, id uint) (bool, error) {
 	var video Video
 	if err := repo.db.WithContext(ctx).First(&video, id).Error; err != nil {
@@ -96,4 +108,27 @@ func (repo *VideoRepo) CreateVideoWithOutbox(
 	}
 
 	return &msg, nil
+}
+
+func (repo *VideoRepo) CountByAuthor(ctx context.Context, authorID uint) (int64, error) {
+	var count int64
+	if err := repo.db.WithContext(ctx).
+		Model(&Video{}).
+		Where("author_id = ?", authorID).
+		Count(&count).Error; err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (repo *VideoRepo) TotalLikesByAuthor(ctx context.Context, authorID uint) (int64, error) {
+	var total int64
+	if err := repo.db.WithContext(ctx).
+		Model(&Video{}).
+		Where("author_id = ?", authorID).
+		Select("COALESCE(SUM(likes_count), 0)").
+		Scan(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
 }

@@ -2,20 +2,26 @@ package video
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	redis2 "feed-video/internal/middleware/redis"
 )
 
 var ErrInvalidVideo = errors.New("invalid video")
 
 type VideoService struct {
-	repo *VideoRepo
+	repo     *VideoRepo
+	cache    *redis2.Client
+	cacheTTL time.Duration
 }
 
-func NewVideoService(repo *VideoRepo) *VideoService {
-	return &VideoService{repo: repo}
+func NewVideoService(repo *VideoRepo, cache *redis2.Client) *VideoService {
+	return &VideoService{repo: repo, cache: cache, cacheTTL: 5 * time.Minute}
 }
 
 func (vs *VideoService) Publish(
@@ -79,5 +85,92 @@ func (vs *VideoService) GetDetail(
 	if id == 0 {
 		return nil, fmt.Errorf("%w: id is required", ErrInvalidVideo)
 	}
-	return vs.repo.GetVideoByID(ctx, id)
+
+	cacheKey := vs.cache.Key("video:detail:id=%d", id)
+
+	getCached := func() (*Video, bool) {
+		opCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+
+		b, err := vs.cache.GetBytes(opCtx, cacheKey)
+		if err != nil {
+			return nil, false
+		}
+		var cached Video
+		if err := json.Unmarshal(b, &cached); err != nil {
+			return nil, false
+		}
+		return &cached, true
+	}
+
+	setCached := func(video *Video) {
+		b, err := json.Marshal(video)
+		if err != nil {
+			return
+		}
+		opCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		_ = vs.cache.SetBytes(opCtx, cacheKey, b, vs.cacheTTL)
+	}
+
+	if vs.cache != nil {
+		if v, ok := getCached(); ok {
+			return v, nil
+		}
+
+		opCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		b, err := vs.cache.GetBytes(opCtx, cacheKey)
+		cancel()
+		if err == nil {
+			var cached Video
+			if err := json.Unmarshal(b, &cached); err == nil {
+				return &cached, nil
+			}
+		} else if redis2.IsMiss(err) {
+			lockKey := "lock:" + cacheKey
+			lockCtx, lockCancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			token, locked, lockErr := vs.cache.Lock(lockCtx, lockKey, 2*time.Second)
+			lockCancel()
+
+			if lockErr == nil && locked {
+				defer func() { _ = vs.cache.Unlock(context.Background(), lockKey, token) }()
+
+				if v, ok := getCached(); ok {
+					return v, nil
+				}
+
+				video, err := vs.repo.GetVideoByID(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				setCached(video)
+				return video, nil
+			}
+
+			// 没抢到锁：等待其他请求回填缓存，最多约 100ms。
+			for i := 0; i < 5; i++ {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(20 * time.Millisecond):
+				}
+				if v, ok := getCached(); ok {
+					return v, nil
+				}
+			}
+		}
+	}
+
+	video, err := vs.repo.GetVideoByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if vs.cache != nil {
+		setCached(video)
+	}
+	return video, nil
+}
+
+func (vs *VideoService) ListByAuthorID(ctx context.Context, authorID uint) ([]Video, error) {
+	return vs.repo.ListByAuthorID(ctx, authorID)
 }
