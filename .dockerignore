@@ -1,0 +1,7 @@
+.git
+学习记录.md
+.env
+.env.*
+backend/.env
+backend/.run
+*.pprof

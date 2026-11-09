@@ -13,6 +13,18 @@ type Config struct {
 	Database DatabaseConfig `yaml:"database"`
 	Redis    RedisConfig    `yaml:"redis"`
 	RabbitMQ RabbitMQConfig `yaml:"rabbitmq"`
+
+	ObservabilityConfig ObservabilityConfig `yaml:"observability"`
+}
+
+type ObservabilityConfig struct {
+	Pprof PprofConfig `yaml:"pprof"`
+}
+
+type PprofConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	ApiAddr    string `yaml:"api_addr"`
+	WorkerAddr string `yaml:"worker_addr"`
 }
 
 type ServerConfig struct {

@@ -20,3 +20,9 @@ rabbitmq:
   port: 5673
   username: feed_app
   password: feed_mq_password
+
+observability:
+  pprof:
+    enabled: true
+    api_addr: 127.0.0.1:6060
+    worker_addr: 127.0.0.1:6061

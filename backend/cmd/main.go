@@ -9,6 +9,7 @@ import (
 	"feed-video/internal/http"
 	"feed-video/internal/middleware/rabbitmq"
 	"feed-video/internal/middleware/redis"
+	"feed-video/internal/observability"
 	"feed-video/internal/worker"
 	"fmt"
 	"log"
@@ -201,6 +202,22 @@ func run() error {
 
 	worker.StartOutboxPoller(database, tmq)
 	worker.StartTimelineConsumer(cache, rmq, "video.timeline.update.queue")
+
+	pprofServer, err := observability.NewPprofServer(
+		"API",
+		config.ObservabilityConfig.Pprof.Enabled,
+		config.ObservabilityConfig.Pprof.ApiAddr,
+	)
+	if err != nil {
+		log.Printf("Failed to start API pprof server: %v", err)
+	}
+	if pprofServer != nil {
+		defer func() {
+			if closeErr := pprofServer.Close(); closeErr != nil {
+				log.Printf("close API pprof server: %v", closeErr)
+			}
+		}()
+	}
 
 	r := http.SetRouter(database, cache, rmq, likeMQ, commentMQ, socialMQ, popularityMQ)
 	log.Printf("API starting on :%d", port)

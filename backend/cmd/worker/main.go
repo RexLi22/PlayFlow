@@ -7,6 +7,7 @@ import (
 	"feed-video/internal/db"
 	"feed-video/internal/middleware/rabbitmq"
 	"feed-video/internal/middleware/redis"
+	"feed-video/internal/observability"
 	"feed-video/internal/social"
 	"feed-video/internal/video"
 	"feed-video/internal/worker"
@@ -18,8 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/joho/godotenv"
+	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 func main() {
@@ -117,6 +118,21 @@ func run() error {
 	likeService := video.NewLikeService(likeRepo, videoRepo, cache, nil, nil)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	pprofServer, err := observability.NewPprofServer(
+		"Worker",
+		cfg.ObservabilityConfig.Pprof.Enabled,
+		cfg.ObservabilityConfig.Pprof.WorkerAddr,
+	)
+	if err != nil {
+		log.Printf("Failed to start worker pprof server: %v", err)
+	}
+	if pprofServer != nil {
+		defer func() {
+			if closeErr := pprofServer.Close(); closeErr != nil {
+				log.Printf("close worker pprof server: %v", closeErr)
+			}
+		}()
+	}
 	defer stop()
 
 	go runWorkerWithRetry(ctx, "LikeWorker", conn, func(ch *amqp.Channel) error {

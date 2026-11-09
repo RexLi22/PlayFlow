@@ -1,0 +1,28 @@
+server:
+  port: 8080
+
+database:
+  host: mysql
+  port: 3306
+  user: feed_app
+  password: feed_dev_password
+  dbname: feed_video
+
+redis:
+  enabled: true
+  host: redis
+  port: 6379
+  password: feed_redis_password
+  db: 0
+
+rabbitmq:
+  host: rabbitmq
+  port: 5672
+  username: feed_app
+  password: feed_mq_password
+
+observability:
+  pprof:
+    enabled: false
+    api_addr: 127.0.0.1:6060
+    worker_addr: 127.0.0.1:6061

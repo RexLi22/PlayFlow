@@ -7,6 +7,7 @@ import (
 	"feed-video/internal/message"
 	"feed-video/internal/middleware/jwt"
 	"feed-video/internal/middleware/rabbitmq"
+	"feed-video/internal/middleware/ratelimit"
 	redis2 "feed-video/internal/middleware/redis"
 	social2 "feed-video/internal/social"
 	"feed-video/internal/video"
@@ -26,6 +27,19 @@ func SetRouter(database *gorm.DB,
 	socialMQ *rabbitmq.SocialMQ,
 	popularityMQ *rabbitmq.PopularityMQ) *gin.Engine {
 	r := gin.Default()
+
+	if err := r.SetTrustedProxies(nil); err != nil {
+		log.Printf("SetTrustedProxies failed: %v", err)
+	}
+	r.MaxMultipartMemory = 8 << 20
+
+	loginLimiter := ratelimit.Limit(cache, "account_login", 10, time.Minute, ratelimit.KeyByIP)
+	registerLimiter := ratelimit.Limit(cache, "account_register", 5, time.Hour, ratelimit.KeyByIP)
+
+	likeLimiter := ratelimit.Limit(cache, "like_write", 30, time.Minute, ratelimit.KeyByAccount)
+	commentLimiter := ratelimit.Limit(cache, "comment_write", 10, time.Minute, ratelimit.KeyByAccount)
+	socialLimiter := ratelimit.Limit(cache, "social_write", 20, time.Minute, ratelimit.KeyByAccount)
+
 	//设置 multipart 文件解析的内存阈值
 	r.MaxMultipartMemory = 8 << 20
 	//把 /static 映射到上传根目录，让保存的文件能够通过 HTTP 访问
@@ -70,8 +84,8 @@ func SetRouter(database *gorm.DB,
 	accountHandler := account.NewAccountHandler(accountService)
 
 	accountGroup := r.Group("/account")
-	accountGroup.POST("/register", accountHandler.CreateAccount)
-	accountGroup.POST("/login", accountHandler.Login)
+	accountGroup.POST("/register", registerLimiter, accountHandler.CreateAccount)
+	accountGroup.POST("/login", loginLimiter, accountHandler.Login)
 	accountGroup.POST("/changePassword", accountHandler.ChangePassword)
 	accountGroup.POST("/findByID", accountHandler.FindByID)
 	accountGroup.POST("/findByUsername", accountHandler.FindByUsername)
@@ -118,8 +132,8 @@ func SetRouter(database *gorm.DB,
 	likeGroup := r.Group("/like")
 	protectedLikeGroup := likeGroup.Group("")
 	protectedLikeGroup.Use(jwt.JWTAuth(accountRepository, cache))
-	protectedLikeGroup.POST("/like", likeHandler.Like)
-	protectedLikeGroup.POST("/unlike", likeHandler.Unlike)
+	protectedLikeGroup.POST("/like", likeLimiter, likeHandler.Like)
+	protectedLikeGroup.POST("/unlike", likeLimiter, likeHandler.Unlike)
 	protectedLikeGroup.GET("/isLiked", likeHandler.IsLiked)
 	protectedLikeGroup.POST("/listMyLikedVideos", likeHandler.ListMyLikedVideos)
 
@@ -131,8 +145,8 @@ func SetRouter(database *gorm.DB,
 	commentGroup.POST("/listAll", commentHandler.GetAllComments)
 	protectedCommentGroup := commentGroup.Group("")
 	protectedCommentGroup.Use(jwt.JWTAuth(accountRepository, cache))
-	protectedCommentGroup.POST("/publish", commentHandler.PublishComment)
-	protectedCommentGroup.POST("/delete", commentHandler.DeleteComment)
+	protectedCommentGroup.POST("/publish", commentLimiter, commentHandler.PublishComment)
+	protectedCommentGroup.POST("/delete", commentLimiter, commentHandler.DeleteComment)
 
 	socialRepository := social2.NewSocialRepo(database)
 	socialService := social2.NewSocialService(socialRepository, accountRepository, socialMQ, cache)
@@ -178,8 +192,8 @@ func SetRouter(database *gorm.DB,
 	socialGroup := r.Group("/social")
 	protectedSocialGroup := socialGroup.Group("")
 	protectedSocialGroup.Use(jwt.JWTAuth(accountRepository, cache))
-	protectedSocialGroup.POST("/follow", socialHandler.Follow)
-	protectedSocialGroup.POST("/unfollow", socialHandler.Unfollow)
+	protectedSocialGroup.POST("/follow", socialLimiter, socialHandler.Follow)
+	protectedSocialGroup.POST("/unfollow", socialLimiter, socialHandler.Unfollow)
 	protectedSocialGroup.POST("/getAllFollowers", socialHandler.GetAllFollowers)
 	protectedSocialGroup.POST("/getAllVloggers", socialHandler.GetAllVloggers)
 	protectedSocialGroup.POST("/getCounts", socialHandler.GetCounts)
