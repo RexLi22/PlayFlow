@@ -13,8 +13,13 @@ type Config struct {
 	Database DatabaseConfig `yaml:"database"`
 	Redis    RedisConfig    `yaml:"redis"`
 	RabbitMQ RabbitMQConfig `yaml:"rabbitmq"`
+	Feed     FeedConfig     `yaml:"feed"`
 
 	ObservabilityConfig ObservabilityConfig `yaml:"observability"`
+}
+
+type FeedConfig struct {
+	FanoutThreshold int64 `yaml:"fanout_threshold"`
 }
 
 type ObservabilityConfig struct {
@@ -109,6 +114,10 @@ func LoadConfig(path string) (Config, error) {
 			"rabbitmq.port must be between 1 and 65535, got %d",
 			config.RabbitMQ.Port,
 		)
+	}
+
+	if config.Feed.FanoutThreshold <= 0 {
+		return Config{}, fmt.Errorf("feed.fanout_threshold must be positive")
 	}
 
 	return config, nil

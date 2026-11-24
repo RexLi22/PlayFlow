@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -218,4 +219,84 @@ func (c *Client) ZRevRange(ctx context.Context, key string, start, stop int64) (
 		return nil, errors.New("redis client not initialized")
 	}
 	return c.rdb.ZRevRange(ctx, key, start, stop).Result()
+}
+
+type ZAddEntry struct {
+	Key    string
+	Score  float64
+	Member string
+}
+
+// ZAddMany 用一次 pipeline 批量写多个 ZSET，并在每个 key 上裁掉最旧的条目。
+func (c *Client) ZAddMany(ctx context.Context, entries []ZAddEntry, keep int64) error {
+	if c == nil || c.rdb == nil {
+		return errors.New("redis client not initialized")
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	if keep <= 0 {
+		return errors.New("keep must be positive")
+	}
+
+	pipe := c.rdb.Pipeline()
+	for _, e := range entries {
+		pipe.ZAdd(ctx, e.Key, redis.Z{Score: e.Score, Member: e.Member})
+		pipe.ZRemRangeByRank(ctx, e.Key, 0, -keep-1)
+	}
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+func (c *Client) SAdd(ctx context.Context, key string, members ...uint) error {
+	if c == nil || c.rdb == nil {
+		return errors.New("redis client not initialized")
+	}
+	values := make([]any, 0, len(members))
+	for _, member := range members {
+		if member == 0 {
+			continue
+		}
+		values = append(values, strconv.FormatUint(uint64(member), 10))
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	return c.rdb.SAdd(ctx, key, values...).Err()
+}
+
+func (c *Client) SRem(ctx context.Context, key string, members ...uint) error {
+	if c == nil || c.rdb == nil {
+		return errors.New("redis client not initialized")
+	}
+	values := make([]any, 0, len(members))
+	for _, member := range members {
+		if member == 0 {
+			continue
+		}
+		values = append(values, strconv.FormatUint(uint64(member), 10))
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	return c.rdb.SRem(ctx, key, values...).Err()
+}
+
+func (c *Client) SMembersUint(ctx context.Context, key string) ([]uint, error) {
+	if c == nil || c.rdb == nil {
+		return nil, errors.New("redis client not initialized")
+	}
+	values, err := c.rdb.SMembers(ctx, key).Result()
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uint, 0, len(values))
+	for _, value := range values {
+		id, err := strconv.ParseUint(value, 10, 64)
+		if err != nil {
+			continue
+		}
+		ids = append(ids, uint(id))
+	}
+	return ids, nil
 }

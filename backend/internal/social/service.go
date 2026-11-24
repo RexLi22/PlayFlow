@@ -59,6 +59,7 @@ func (s *SocialService) Follow(ctx context.Context, social *Social) error {
 		return err
 	}
 	s.invalidateFollowingFeedCache(context.Background(), social.FollowerID)
+	s.addFollowingCache(context.Background(), social.FollowerID, social.VloggerID)
 	if s.socialMQ != nil {
 		if err := s.socialMQ.Follow(ctx, social.FollowerID, social.VloggerID); err != nil {
 			log.Printf("social MQ Follow 发布失败: %v", err)
@@ -90,6 +91,7 @@ func (s *SocialService) Unfollow(ctx context.Context, social *Social) error {
 		return err
 	}
 	s.invalidateFollowingFeedCache(context.Background(), social.FollowerID)
+	s.removeFollowingCache(context.Background(), social.FollowerID, social.VloggerID)
 	if s.socialMQ != nil {
 		if err := s.socialMQ.UnFollow(ctx, social.FollowerID, social.VloggerID); err != nil {
 			log.Printf("social MQ UnFollow 发布失败: %v", err)
@@ -106,6 +108,46 @@ func (s *SocialService) invalidateFollowingFeedCache(ctx context.Context, accoun
 	pattern := s.cache.Key("feed:listByFollowing:*:accountID=%d:*", accountID)
 	if err := s.cache.DelByPattern(ctx, pattern); err != nil {
 		log.Printf("失效 Following 缓存失败: accountID=%d, err=%v", accountID, err)
+	}
+}
+
+func (s *SocialService) addFollowingCache(ctx context.Context, followerID, vloggerID uint) {
+	if s.cache == nil {
+		return
+	}
+
+	key := FollowingKey(s.cache, followerID)
+	exists, err := s.cache.Exists(ctx, key)
+	if err != nil {
+		log.Printf("check following cache failed: follower=%d err=%v", followerID, err)
+		return
+	}
+
+	if !exists {
+		// key 不存在（首次使用/被清空）：从 DB 整体重建，避免只写入本次关注、
+		// 丢掉这个用户此前已有的关注。
+		ids, err := s.repo.ListFollowingIDs(ctx, followerID)
+		if err != nil {
+			log.Printf("rebuild following cache failed: follower=%d err=%v", followerID, err)
+			return
+		}
+		if err := s.cache.SAdd(ctx, key, ids...); err != nil {
+			log.Printf("rebuild following cache write failed: follower=%d err=%v", followerID, err)
+		}
+		return
+	}
+
+	if err := s.cache.SAdd(ctx, key, vloggerID); err != nil {
+		log.Printf("add following cache failed: follower=%d vlogger=%d err=%v", followerID, vloggerID, err)
+	}
+}
+
+func (s *SocialService) removeFollowingCache(ctx context.Context, followerID, vloggerID uint) {
+	if s.cache == nil {
+		return
+	}
+	if err := s.cache.SRem(ctx, FollowingKey(s.cache, followerID), vloggerID); err != nil {
+		log.Printf("remove following cache failed: follower=%d vlogger=%d err=%v", followerID, vloggerID, err)
 	}
 }
 

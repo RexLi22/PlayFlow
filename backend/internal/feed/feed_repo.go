@@ -72,15 +72,15 @@ func (repo *FeedRepo) ListByFollowing(
 	limit int,
 	viewerAccountID uint,
 	latestBefore time.Time,
+	latestID uint,
 ) ([]*video.Video, error) {
 	videos := make([]*video.Video, 0, limit)
 
 	query := repo.db.WithContext(ctx).
 		Model(&video.Video{}).
-		Order("create_time DESC")
+		Order("create_time DESC, id DESC")
 
 	if viewerAccountID > 0 {
-		//子查询查关注了哪些人
 		followingSubQuery := repo.db.WithContext(ctx).
 			Model(&social.Social{}).
 			Select("vlogger_id").
@@ -89,13 +89,33 @@ func (repo *FeedRepo) ListByFollowing(
 	}
 
 	if !latestBefore.IsZero() {
-		query = query.Where("create_time < ?", latestBefore)
+		if latestID > 0 {
+			// 秒级游标：同一秒内用 id 继续往后翻
+			nextSecond := latestBefore.Add(time.Second)
+			query = query.Where(
+				"create_time < ? OR (create_time >= ? AND create_time < ? AND id < ?)",
+				latestBefore, latestBefore, nextSecond, latestID,
+			)
+		} else {
+			query = query.Where("create_time < ?", latestBefore)
+		}
 	}
 
 	if err := query.Limit(limit).Find(&videos).Error; err != nil {
 		return nil, fmt.Errorf("list following videos: %w", err)
 	}
 	return videos, nil
+}
+
+func (repo *FeedRepo) ListFollowingIDs(ctx context.Context, followerID uint) ([]uint, error) {
+	ids := make([]uint, 0)
+	if err := repo.db.WithContext(ctx).
+		Model(&social.Social{}).
+		Where("follower_id = ?", followerID).
+		Pluck("vlogger_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 func (repo *FeedRepo) ListLikesCountWithCursor(

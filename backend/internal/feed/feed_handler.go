@@ -61,6 +61,12 @@ func (fh *FeedHandler) ListByFollowing(c *gin.Context) {
 	if req.LatestTime > 0 {
 		latestBefore = time.Unix(req.LatestTime, 0)
 	}
+	if req.LatestID > 0 && req.LatestTime <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "latest_time and latest_id must be provided together",
+		})
+		return
+	}
 
 	viewerAccountID := c.GetUint("accountID")
 	if viewerAccountID == 0 {
@@ -68,7 +74,13 @@ func (fh *FeedHandler) ListByFollowing(c *gin.Context) {
 		return
 	}
 
-	resp, err := fh.service.ListByFollowing(c.Request.Context(), limit, latestBefore, viewerAccountID)
+	resp, err := fh.service.ListByFollowing(
+		c.Request.Context(),
+		limit,
+		latestBefore,
+		req.LatestID,
+		viewerAccountID,
+	)
 	if err != nil {
 		log.Printf("list following feed failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list following feed"})

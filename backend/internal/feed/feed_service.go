@@ -1,8 +1,10 @@
 package feed
 
 import (
+	"container/heap"
 	"context"
 	"encoding/json"
+	"feed-video/internal/social"
 	"fmt"
 	"log"
 	"strconv"
@@ -461,130 +463,395 @@ func (fs *FeedService) likedBy(
 	return liked
 }
 
-// ListByFollowing  viewerAccountID != 0 且 Redis 可用：
+// ListByFollowing 读取当前登录用户的关注流。
 //
-//		拼 key feed:listByFollowing:limit=%d:accountID=%d:before=%d
-//	       GET 命中 → 直接返回整个响应（含 is_liked）
-//	       未命中 → SETNX 抢锁 lock:<key>（500ms）
-//	                  抢到：再 GET 一次；仍无 → 查 DB → 写缓存 24h → Unlock
-//	                  没抢到：轮询 5 次 × 20ms 等别人写入 → 仍未命中 → 查 DB
-//	       以上任一步 Redis 出错 → 落到 DB（结果尽力写缓存，失败忽略）
+// 热路径（Redis 可用且关注集合已建立）：
+//  1. FollowingStreams 先 SMEMBERS 取关注作者集合；
+//  2. 再一次 pipeline 取回收件箱流和每个关注作者的发件箱流；
+//  3. 在 Go 里按 (score, member) 对多条有序流做 k-way merge；
+//  4. 按 video_id 去重，按 (latest_time, latest_id) 过滤已读，
+//     再按当前关注关系过滤取关后残留的收件箱条目；
+//  5. 批量取视频实体与点赞状态，返回本页和下一页游标。
+//
+// 降级路径：
+//   - Redis 不可用、pipeline 读取失败、关注集合缺失且修复失败时，
+//     调用 listFollowingFromDB 走原来的 MySQL 查询；
+//   - 关注集合为空时会先用 DB 判断是“真的没关注”还是“缓存被清空”，
+//     后者会 SADD 重建后重试一次 FollowingStreams。
+//
+// 网络往返：Redis 热路径 3 次（SMEMBERS + pipeline + MGET 实体）；
+// is_liked 仍需要 1 次 MySQL 批量查询，实体 L2 未命中时再加 1 次 MySQL。
 func (fs *FeedService) ListByFollowing(
 	ctx context.Context,
 	limit int,
 	latestBefore time.Time,
+	latestID uint,
 	viewerAccountID uint,
 ) (*ListByFollowingResponse, error) {
-	loadFromDB := func() (*ListByFollowingResponse, error) {
-		videos, err := fs.repo.ListByFollowing(ctx, limit, viewerAccountID, latestBefore)
+	if viewerAccountID == 0 {
+		return &ListByFollowingResponse{VideoList: []FeedVideoItem{}}, nil
+	}
+	if fs.cache == nil {
+		return fs.listFollowingFromDB(ctx, limit, latestBefore, latestID, viewerAccountID)
+	}
+
+	cursorScore, cursorMember, hasCursor := followingCursor(latestBefore, latestID)
+	maxScore := "+inf"
+	if hasCursor {
+		maxScore = strconv.FormatInt(cursorScore, 10)
+	} else if !latestBefore.IsZero() {
+		// 旧客户端只传 latest_time：保持“严格早于该秒”
+		maxScore = strconv.FormatInt(latestBefore.Unix()-1, 10)
+	}
+
+	fetchCount := int64(limit + 1)
+	followingKey := social.FollowingKey(fs.cache, viewerAccountID)
+	inboxKey := fs.cache.Key("feed:inbox:%d", viewerAccountID)
+	outboxPrefix := fs.cache.Key("feed:outbox:")
+
+	streams, err := fs.cache.FollowingStreams(
+		ctx, followingKey, inboxKey, outboxPrefix, maxScore, fetchCount,
+	)
+	if err != nil {
+		log.Printf("read following streams failed, fallback to mysql: %v", err)
+		return fs.listFollowingFromDB(ctx, limit, latestBefore, latestID, viewerAccountID)
+	}
+
+	if len(streams.Following) == 0 {
+		// 可能是真的没关注，也可能是关注 SET 被清空：用 DB 判断并修复一次
+		ids, dbErr := fs.repo.ListFollowingIDs(ctx, viewerAccountID)
+		if dbErr != nil {
+			return nil, dbErr
+		}
+		if len(ids) == 0 {
+			return &ListByFollowingResponse{VideoList: []FeedVideoItem{}}, nil
+		}
+		if addErr := fs.cache.SAdd(ctx, followingKey, ids...); addErr != nil {
+			log.Printf("repair following cache failed: account=%d err=%v", viewerAccountID, addErr)
+		}
+		streams, err = fs.cache.FollowingStreams(
+			ctx, followingKey, inboxKey, outboxPrefix, maxScore, fetchCount,
+		)
+		if err != nil || len(streams.Following) == 0 {
+			return fs.listFollowingFromDB(ctx, limit, latestBefore, latestID, viewerAccountID)
+		}
+	}
+
+	followingSet := make(map[uint]struct{}, len(streams.Following))
+	for _, authorID := range streams.Following {
+		followingSet[authorID] = struct{}{}
+	}
+
+	candidates, anyStreamFull := mergeFollowingStreams(
+		streams, fetchCount, hasCursor, cursorScore, cursorMember,
+	)
+
+	valid := make([]*video.Video, 0, limit+1)
+	consumed := 0
+	for consumed < len(candidates) && len(valid) < limit+1 {
+		end := consumed + limit + 1
+		if end > len(candidates) {
+			end = len(candidates)
+		}
+
+		ids := make([]uint, 0, end-consumed)
+		for _, candidate := range candidates[consumed:end] {
+			ids = append(ids, candidate.videoID)
+		}
+
+		videos, err := fs.videosByIDs(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
-		hasMore := len(videos) == limit
-		liked := fs.likedBy(ctx, viewerAccountID, videos)
-		return buildListByFollowingResponse(videos, hasMore, liked), nil
-	}
-
-	var cacheKey string
-	if viewerAccountID != 0 && fs.cache != nil {
-		before := int64(0)
-		if !latestBefore.IsZero() {
-			before = latestBefore.Unix()
+		byID := make(map[uint]*video.Video, len(videos))
+		for _, v := range videos {
+			byID[v.ID] = v
 		}
-		cacheKey = fs.cache.Key(
-			"feed:listByFollowing:limit=%d:accountID=%d:before=%d",
-			limit, viewerAccountID, before,
-		)
 
-		cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-		defer cancel()
-
-		if b, err := fs.cache.GetBytes(cacheCtx, cacheKey); err == nil {
-			var cached ListByFollowingResponse
-			if err := json.Unmarshal(b, &cached); err == nil {
-				return &cached, nil
+		for _, candidate := range candidates[consumed:end] {
+			v := byID[candidate.videoID]
+			if v == nil {
+				continue
 			}
-		} else if redis2.IsMiss(err) {
-			lockKey := "lock:" + cacheKey
-			token, locked, _ := fs.cache.Lock(cacheCtx, lockKey, 500*time.Millisecond)
-			if locked {
-				defer func() { _ = fs.cache.Unlock(context.Background(), lockKey, token) }()
-
-				if b, err := fs.cache.GetBytes(cacheCtx, cacheKey); err == nil {
-					var cached ListByFollowingResponse
-					if err := json.Unmarshal(b, &cached); err == nil {
-						return &cached, nil
-					}
-				} else {
-					resp, err := loadFromDB()
-					if err != nil {
-						return nil, err
-					}
-					if b, err := json.Marshal(resp); err == nil {
-						_ = fs.cache.SetBytes(cacheCtx, cacheKey, b, fs.cacheTTL)
-					}
-					return resp, nil
-				}
-			} else {
-				for i := 0; i < 5; i++ {
-					time.Sleep(20 * time.Millisecond)
-					if b, err := fs.cache.GetBytes(cacheCtx, cacheKey); err == nil {
-						var cached ListByFollowingResponse
-						if err := json.Unmarshal(b, &cached); err == nil {
-							return &cached, nil
-						}
-					}
-				}
+			// 收件箱可能残留取关作者的旧条目；以当前关注关系为准
+			if _, ok := followingSet[v.AuthorID]; !ok {
+				continue
+			}
+			valid = append(valid, v)
+			if len(valid) >= limit+1 {
+				break
 			}
 		}
+		consumed = end
 	}
 
-	resp, err := loadFromDB()
-	if err != nil {
-		return nil, err
+	hasMore := len(valid) > limit ||
+		(len(valid) > 0 && (consumed < len(candidates) || anyStreamFull))
+	if len(valid) > limit {
+		valid = valid[:limit]
 	}
-	if cacheKey != "" {
-		if b, err := json.Marshal(resp); err == nil {
-			cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-			defer cancel()
-			_ = fs.cache.SetBytes(cacheCtx, cacheKey, b, fs.cacheTTL)
-		}
-	}
-	return resp, nil
-}
 
-func buildListByFollowingResponse(
-	videos []*video.Video,
-	hasMore bool,
-	liked map[uint]bool,
-) *ListByFollowingResponse {
-	items := make([]FeedVideoItem, 0, len(videos))
-	for _, v := range videos {
-		items = append(items, FeedVideoItem{
-			ID: v.ID,
-			Author: FeedAuthor{
-				ID:       v.AuthorID,
-				Username: v.Username,
-			},
-			Title:       v.Title,
-			Description: v.Description,
-			PlayURL:     v.PlayURL,
-			CoverURL:    v.CoverURL,
-			CreateTime:  v.CreateTime.Unix(), // 秒
-			LikesCount:  v.LikesCount,
-			IsLiked:     liked[v.ID],
-		})
-	}
+	liked := fs.likedBy(ctx, viewerAccountID, valid)
+	items := buildFeedItemsWithSeconds(valid, liked)
+
 	var nextTime int64
-	if len(videos) > 0 {
-		nextTime = videos[len(videos)-1].CreateTime.Unix()
+	var nextID uint
+	if len(valid) > 0 {
+		last := valid[len(valid)-1]
+		nextTime = last.CreateTime.Unix()
+		nextID = last.ID
 	}
 
 	return &ListByFollowingResponse{
 		VideoList: items,
 		NextTime:  nextTime,
+		NextID:    nextID,
 		HasMore:   hasMore,
+	}, nil
+}
+
+// followingCandidate 是 k-way merge 后的一条候选视频。
+// score/member 保留原始 ZSET 排序信息，便于调试和后续扩展；
+// 当前真正参与后续处理的是 videoID。
+type followingCandidate struct {
+	videoID uint
+	score   int64
+	member  string
+}
+
+// followingStreamHead 是堆里的一个“流头”：
+// streamIndex 指向 mergeFollowingStreams 里的某条有序流，
+// score/member 是该流当前尚未消费的最前面一条记录。
+// 堆按 (score, member) 从大到小排列，保证每次弹出全流中最新的一条。
+type followingStreamHead struct {
+	streamIndex int
+	score       int64
+	member      string
+}
+
+// // followingStreamHeap 是多路归并用的最大堆，实现 container/heap.Interface。
+// // 它不存完整数据，只存每条流的当前队首，因此堆大小等于流数量，
+// // 而不是候选视频数量。
+type followingStreamHeap []followingStreamHead
+
+// Len 返回堆中还有剩余元素的流的数量。
+func (h followingStreamHeap) Len() int { return len(h) }
+
+// Less 定义最大堆顺序：score 大的优先；score 相同时 member 大的优先。
+// member 是 20 位补零的视频 id，字典序与数值序一致。
+func (h followingStreamHeap) Less(i, j int) bool {
+	if h[i].score != h[j].score {
+		return h[i].score > h[j].score
 	}
+	return h[i].member > h[j].member // 20 位补零，字典序 = 数值序
+}
+
+// Swap 交换两个堆元素，container/heap 内部维护堆性质时使用。
+func (h followingStreamHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+
+// Push 把一条流的当前队首加入堆；container/heap 会调用它。
+func (h *followingStreamHeap) Push(x any) {
+	*h = append(*h, x.(followingStreamHead))
+}
+
+// Pop 取出并返回堆尾元素；container/heap 负责把堆顶换到堆尾后再调用它。
+func (h *followingStreamHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
+}
+
+// mergeFollowingStreams 把收件箱流和各作者发件箱流合并成一个全局有序的候选列表。
+//
+// 输入：
+//   - streams：FollowingStreams 返回的关注集合、收件箱、各作者发件箱；
+//     每条流内部已经按 score 倒序、同 score 按 member 倒序排好；
+//   - fetchCount：每条流取了多少条（limit+1），用于判断“是否可能还有更多”；
+//   - hasCursor/cursorScore/cursorMember：复合游标，
+//     用来过滤上一页已经返回过的数据。
+//
+// 过程：
+//  1. 把 inbox 和每个 outbox 组装成多条流，并把每条流的第一个元素放进最大堆；
+//  2. 反复弹出堆顶（当前全局最新），把该流的指针后移，再把新队首压回堆；
+//  3. 跳过游标范围内的数据（score > 游标，或 score 相同且 member >= 游标）；
+//  4. 用 video_id 去重：同一条视频可能同时出现在收件箱和作者发件箱。
+//
+// 返回：
+//   - candidates：按 (score, member) 全局倒序、去重后的候选；
+//   - anyFull：是否至少有一条流取满了 fetchCount 条。
+//     取满不代表一定还有更多，但用它来保守地设置 has_more，避免漏页。
+func mergeFollowingStreams(
+	streams *redis2.FollowingStreamsResult,
+	fetchCount int64,
+	hasCursor bool,
+	cursorScore int64,
+	cursorMember string,
+) ([]followingCandidate, bool) {
+	items := make([][]redis2.ScoredMember, 0, len(streams.Following)+1)
+	anyFull := false
+
+	if int64(len(streams.Inbox)) >= fetchCount {
+		anyFull = true
+	}
+	items = append(items, streams.Inbox)
+	for _, authorID := range streams.Following {
+		members := streams.Outboxes[authorID]
+		if int64(len(members)) >= fetchCount {
+			anyFull = true
+		}
+		items = append(items, members)
+	}
+
+	h := make(followingStreamHeap, 0, len(items))
+	for i := range items {
+		if len(items[i]) == 0 {
+			continue
+		}
+		score, member, ok := parseFollowingMember(items[i][0])
+		if !ok {
+			continue
+		}
+		heap.Push(&h, followingStreamHead{
+			streamIndex: i,
+			score:       score,
+			member:      member,
+		})
+	}
+	//建堆。此时堆里每个元素都是某条流当前最新的一条。
+	heap.Init(&h)
+
+	seen := make(map[uint]struct{})
+	candidates := make([]followingCandidate, 0, int(fetchCount))
+
+	for h.Len() > 0 {
+		head := heap.Pop(&h).(followingStreamHead)
+
+		// 这条流的指针后移，并把新头放回堆
+		items[head.streamIndex] = items[head.streamIndex][1:]
+		if len(items[head.streamIndex]) > 0 {
+			next := items[head.streamIndex][0]
+			if score, member, ok := parseFollowingMember(next); ok {
+				heap.Push(&h, followingStreamHead{
+					streamIndex: head.streamIndex,
+					score:       score,
+					member:      member,
+				})
+			}
+		}
+		if hasCursor {
+			if head.score > cursorScore ||
+				(head.score == cursorScore && head.member >= cursorMember) {
+				continue
+			}
+		}
+
+		videoID, ok := parseFollowingVideoID(head.member)
+		if !ok {
+			continue
+		}
+		if _, exists := seen[videoID]; exists {
+			continue
+		}
+		seen[videoID] = struct{}{}
+		candidates = append(candidates, followingCandidate{
+			videoID: videoID,
+			score:   head.score,
+			member:  head.member,
+		})
+	}
+
+	return candidates, anyFull
+}
+
+// parseFollowingMember 校验一条 ZSET 记录并转成 merge 需要的格式。
+// score 是秒级时间戳，必须为正；member 是 20 位补零的 video_id，
+// 必须能解析且非 0。非法记录（旧格式、脏数据、0 分）直接跳过，
+// 不阻断整页。
+func parseFollowingMember(member redis2.ScoredMember) (int64, string, bool) {
+	if member.Score <= 0 {
+		return 0, "", false
+	}
+	if _, ok := parseFollowingVideoID(member.Member); !ok {
+		return 0, "", false
+	}
+	return int64(member.Score), member.Member, true
+}
+
+// // parseFollowingVideoID 把 ZSET 的 member 字符串解析成 video_id。
+// // 解析失败或 id 为 0 返回 false，调用方跳过该条。
+func parseFollowingVideoID(member string) (uint, bool) {
+	id, err := strconv.ParseUint(member, 10, 64)
+	if err != nil || id == 0 {
+		return 0, false
+	}
+	return uint(id), true
+}
+
+// followingCursor 把请求里的 (latest_time, latest_id) 转成 merge 用的复合游标。
+// latest_time 是秒级，latest_id 需要补零成 20 位 member。
+//
+// 只有两者都大于 0 才启用复合游标：
+//   - 老客户端只传 latest_time 时返回 hasCursor=false，
+//     由调用方把 maxScore 设为 latest_time-1，
+//     保持“严格早于该秒”的旧语义；
+//   - 首页两者都为 0，同样返回 hasCursor=false。
+func followingCursor(latestBefore time.Time, latestID uint) (int64, string, bool) {
+	if latestBefore.IsZero() || latestID == 0 {
+		return 0, "", false
+	}
+	return latestBefore.Unix(), ZSetMember(latestID), true
+}
+
+// listFollowingFromDB 是关注流的数据库回退路径。
+// 触发条件：Redis 客户端为 nil、Redis读取失败、
+// 关注集合为空且重建后仍不可用。
+//
+// 行为：
+//   - 多查一条（limit+1）判断 has_more；
+//   - 排序与过滤由 FeedRepo.ListByFollowing 完成
+//     （关注关系子查询 + 秒级复合游标 + create_time DESC, id DESC）；
+//   - 点赞状态仍走 likedBy 批量查询。
+//
+// 注意：这是降级路径，不具备“收件箱/发件箱”的推送能力；
+// 且 DB 的 create_time 有毫秒精度，与 ZSET 的秒级 (秒,id) 顺序
+// 在同一秒内可能略有差异。
+func (fs *FeedService) listFollowingFromDB(
+	ctx context.Context,
+	limit int,
+	latestBefore time.Time,
+	latestID uint,
+	viewerAccountID uint,
+) (*ListByFollowingResponse, error) {
+	videos, err := fs.repo.ListByFollowing(
+		ctx, limit+1, viewerAccountID, latestBefore, latestID,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	hasMore := len(videos) > limit
+	if hasMore {
+		videos = videos[:limit]
+	}
+
+	liked := fs.likedBy(ctx, viewerAccountID, videos)
+
+	var nextTime int64
+	var nextID uint
+	if len(videos) > 0 {
+		last := videos[len(videos)-1]
+		nextTime = last.CreateTime.Unix()
+		nextID = last.ID
+	}
+
+	return &ListByFollowingResponse{
+		VideoList: buildFeedItemsWithSeconds(videos, liked),
+		NextTime:  nextTime,
+		NextID:    nextID,
+		HasMore:   hasMore,
+	}, nil
 }
 
 func buildFeedItemsWithSeconds(videos []*video.Video, liked map[uint]bool) []FeedVideoItem {

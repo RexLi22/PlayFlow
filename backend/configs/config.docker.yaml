@@ -26,3 +26,6 @@ observability:
     enabled: false
     api_addr: 127.0.0.1:6060
     worker_addr: 127.0.0.1:6061
+
+feed:
+  fanout_threshold: 10000

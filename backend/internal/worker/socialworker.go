@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"feed-video/internal/feed"
+	redis2 "feed-video/internal/middleware/redis"
+	"feed-video/internal/video"
 	"log"
 	"time"
 
@@ -16,13 +19,30 @@ import (
 
 // SocialWorker 消费关注/取关事件，把关系落到 MySQL。
 type SocialWorker struct {
-	ch    *amqp.Channel
-	repo  *social.SocialRepo
-	queue string
+	ch        *amqp.Channel
+	repo      *social.SocialRepo
+	cache     *redis2.Client
+	videoRepo *video.VideoRepo
+	queue     string
+	threshold int64
 }
 
-func NewSocialWorker(ch *amqp.Channel, repo *social.SocialRepo, queue string) *SocialWorker {
-	return &SocialWorker{ch: ch, repo: repo, queue: queue}
+func NewSocialWorker(
+	ch *amqp.Channel,
+	repo *social.SocialRepo,
+	cache *redis2.Client,
+	videoRepo *video.VideoRepo,
+	queue string,
+	threshold int64,
+) *SocialWorker {
+	return &SocialWorker{
+		ch:        ch,
+		repo:      repo,
+		cache:     cache,
+		videoRepo: videoRepo,
+		queue:     queue,
+		threshold: threshold,
+	}
 }
 
 func (w *SocialWorker) Run(ctx context.Context) error {
@@ -100,14 +120,13 @@ func (w *SocialWorker) process(ctx context.Context, body []byte) error {
 			FollowerID: event.FollowerID,
 			VloggerID:  event.VloggerID,
 		})
-		if err == nil {
-			return nil
+		if err != nil {
+			var mysqlErr *mysql.MySQLError
+			if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1062 {
+				return err
+			}
 		}
-		var mysqlErr *mysql.MySQLError
-		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
-			return nil
-		}
-		return err
+		return w.backfillFollowingInbox(ctx, event.FollowerID, event.VloggerID)
 	case "unfollow":
 		return w.repo.Unfollow(ctx, &social.Social{
 			FollowerID: event.FollowerID,
@@ -117,4 +136,94 @@ func (w *SocialWorker) process(ctx context.Context, body []byte) error {
 		log.Printf("social worker: unknown action %q, drop", event.Action)
 		return nil
 	}
+}
+
+func (w *SocialWorker) backfillFollowingInbox(ctx context.Context, followerID, vloggerID uint) error {
+	if w.cache == nil {
+		return nil
+	}
+
+	count, err := w.repo.CountFollowers(ctx, vloggerID)
+	if err != nil {
+		return err
+	}
+	if count >= w.threshold {
+		log.Printf("social worker: vlogger=%d followers=%d >= threshold=%d, skip backfill",
+			vloggerID, count, w.threshold)
+		return nil
+	}
+
+	entries, err := w.loadOutboxEntries(ctx, vloggerID)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		// 历史视频没有经过 Fanout 事件：从 MySQL 补，并顺手把作者发件箱建起来
+		entries, err = w.loadAuthorVideos(ctx, vloggerID)
+		if err != nil {
+			return err
+		}
+		if len(entries) == 0 {
+			return nil
+		}
+		if err := w.cache.ZAddMany(ctx, entries, feed.OutboxKeepCount); err != nil {
+			return err
+		}
+	}
+
+	inboxKey := feed.InboxKey(w.cache, followerID)
+	inboxEntries := make([]redis2.ZAddEntry, 0, len(entries))
+	for _, entry := range entries {
+		inboxEntries = append(inboxEntries, redis2.ZAddEntry{
+			Key:    inboxKey,
+			Score:  entry.Score,
+			Member: entry.Member,
+		})
+	}
+	return w.cache.ZAddMany(ctx, inboxEntries, feed.InboxKeepCount)
+}
+
+func (w *SocialWorker) loadOutboxEntries(ctx context.Context, vloggerID uint) ([]redis2.ZAddEntry, error) {
+	outboxKey := feed.OutboxKey(w.cache, vloggerID)
+	members, err := w.cache.ZRevRangeByScoreWithScores(
+		ctx,
+		outboxKey,
+		"+inf",
+		feed.OutboxKeepCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	entries := make([]redis2.ZAddEntry, 0, len(members))
+	for _, member := range members {
+		entries = append(entries, redis2.ZAddEntry{
+			Key:    outboxKey,
+			Score:  member.Score,
+			Member: member.Member,
+		})
+	}
+	return entries, nil
+}
+
+func (w *SocialWorker) loadAuthorVideos(ctx context.Context, vloggerID uint) ([]redis2.ZAddEntry, error) {
+	if w.videoRepo == nil {
+		return nil, errors.New("social worker: video repo is not initialized")
+	}
+
+	videos, err := w.videoRepo.ListRecentByAuthor(ctx, vloggerID, feed.OutboxKeepCount)
+	if err != nil {
+		return nil, err
+	}
+
+	outboxKey := feed.OutboxKey(w.cache, vloggerID)
+	entries := make([]redis2.ZAddEntry, 0, len(videos))
+	for _, v := range videos {
+		entries = append(entries, redis2.ZAddEntry{
+			Key:    outboxKey,
+			Score:  float64(v.CreateTime.Unix()),
+			Member: feed.ZSetMember(v.ID),
+		})
+	}
+	return entries, nil
 }

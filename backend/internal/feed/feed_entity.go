@@ -35,11 +35,13 @@ type ListLatestResponse struct {
 type ListByFollowingRequest struct {
 	Limit      int   `json:"limit"`
 	LatestTime int64 `json:"latest_time"`
+	LatestID   uint  `json:"latest_id,omitempty"`
 }
 
 type ListByFollowingResponse struct {
 	VideoList []FeedVideoItem `json:"video_list"`
 	NextTime  int64           `json:"next_time"`
+	NextID    uint            `json:"next_id,omitempty"`
 	HasMore   bool            `json:"has_more"`
 }
 

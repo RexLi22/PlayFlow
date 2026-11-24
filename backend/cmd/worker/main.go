@@ -142,12 +142,24 @@ func run() error {
 		return worker.NewCommentWorker(ch, commentRepo, videoRepo, rabbitmq.CommentQueueName).Run(ctx)
 	})
 	go runWorkerWithRetry(ctx, "SocialWorker", conn, func(ch *amqp.Channel) error {
-		return worker.NewSocialWorker(ch, socialRepo, rabbitmq.SocialQueueName).Run(ctx)
+		return worker.NewSocialWorker(ch, socialRepo, cache, videoRepo, rabbitmq.SocialQueueName, cfg.Feed.FanoutThreshold).Run(ctx)
 	})
 	if cache != nil {
 		go runWorkerWithRetry(ctx, "PopularityWorker", conn, func(ch *amqp.Channel) error {
 			return worker.NewPopularityWorker(ch, cache, rabbitmq.PopularityQueueName).Run(ctx)
 		})
+		go runWorkerWithRetry(ctx, "FanoutWorker", conn, func(ch *amqp.Channel) error {
+			return worker.NewFanoutWorker(
+				ch,
+				cache,
+				videoRepo,
+				socialRepo,
+				rabbitmq.FanoutQueueName,
+				cfg.Feed.FanoutThreshold,
+			).Run(ctx)
+		})
+	} else {
+		log.Printf("Redis disabled; fanout worker disabled")
 	}
 
 	<-ctx.Done()
@@ -200,7 +212,7 @@ func runWorkerWithRetry(
 	}
 }
 
-func declareTopology(conn *amqp.Connection, withPopularity bool) error {
+func declareTopology(conn *amqp.Connection, withRedis bool) error {
 	ch, err := conn.Channel()
 	if err != nil {
 		return err
@@ -220,12 +232,19 @@ func declareTopology(conn *amqp.Connection, withPopularity bool) error {
 		{"comment.events", rabbitmq.CommentQueueName, "comment.*"},
 		{"social.events", rabbitmq.SocialQueueName, "social.*"},
 	}
-	if withPopularity {
-		topics = append(topics, struct {
-			exchange string
-			queue    string
-			binding  string
-		}{"video.popularity.events", rabbitmq.PopularityQueueName, "video.popularity.*"})
+	if withRedis {
+		topics = append(topics,
+			struct {
+				exchange string
+				queue    string
+				binding  string
+			}{"video.popularity.events", rabbitmq.PopularityQueueName, "video.popularity.*"},
+			struct {
+				exchange string
+				queue    string
+				binding  string
+			}{"video.timeline.events", rabbitmq.FanoutQueueName, "video.timeline.publish"},
+		)
 	}
 
 	for _, topic := range topics {

@@ -113,3 +113,37 @@ func (r *SocialRepo) CountVloggers(ctx context.Context, followerID uint) (int64,
 	}
 	return count, nil
 }
+
+func (r *SocialRepo) ListFollowerIDs(ctx context.Context, vloggerID uint) ([]uint, error) {
+	ids := make([]uint, 0)
+	if err := r.db.WithContext(ctx).
+		Model(&Social{}).
+		Where("vlogger_id = ?", vloggerID).
+		Pluck("follower_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (r *SocialRepo) ListFollowingIDs(ctx context.Context, followerID uint) ([]uint, error) {
+	ids := make([]uint, 0)
+	if err := r.db.WithContext(ctx).
+		Model(&Social{}).
+		Where("follower_id = ?", followerID).
+		Pluck("vlogger_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// ListFollowerAccountIDs 只用于一次性迁移：所有出现过关注关系的 follower。
+func (r *SocialRepo) ListFollowerAccountIDs(ctx context.Context) ([]uint, error) {
+	ids := make([]uint, 0)
+	if err := r.db.WithContext(ctx).
+		Model(&Social{}).
+		Distinct("follower_id").
+		Pluck("follower_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}

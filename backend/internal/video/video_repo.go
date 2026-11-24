@@ -132,3 +132,26 @@ func (repo *VideoRepo) TotalLikesByAuthor(ctx context.Context, authorID uint) (i
 	}
 	return total, nil
 }
+
+func (repo *VideoRepo) ListRecentByAuthor(ctx context.Context, authorID uint, limit int) ([]Video, error) {
+	videos := make([]Video, 0, limit)
+	if err := repo.db.WithContext(ctx).
+		Where("author_id = ?", authorID).
+		Order("create_time DESC, id DESC").
+		Limit(limit).
+		Find(&videos).Error; err != nil {
+		return nil, err
+	}
+	return videos, nil
+}
+
+func (repo *VideoRepo) ListAuthorIDs(ctx context.Context) ([]uint, error) {
+	ids := make([]uint, 0)
+	if err := repo.db.WithContext(ctx).
+		Model(&Video{}).
+		Distinct("author_id").
+		Pluck("author_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
