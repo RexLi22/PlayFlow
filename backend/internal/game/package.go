@@ -98,6 +98,10 @@ func (p *Packages) Status(c *gin.Context) {
 func (p *Packages) Process(ctx context.Context, id uint) error {
 	var v GameVersion
 	if err := p.DB.WithContext(ctx).First(&v, id).Error; err != nil {
+		// 已淘汰版本可能收到延迟重投的上传消息。
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
 		return err
 	}
 	if v.Status != Uploaded && v.Status != Processing {

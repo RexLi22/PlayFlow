@@ -231,7 +231,10 @@ func (repo *GameRepo) switchVersion(ctx context.Context, authorID, gameID, versi
 				return err
 			}
 		}
-		return tx.Model(&g).UpdateColumn("current_version_id", target.ID).Error
+		if err := tx.Model(&g).UpdateColumn("current_version_id", target.ID).Error; err != nil || rollback {
+			return err
+		}
+		return retireOldVersions(tx, gameID, target.ID)
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return GameVersion{}, ErrPackageNotFound

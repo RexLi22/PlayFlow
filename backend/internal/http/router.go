@@ -116,7 +116,6 @@ func SetRouter(database *gorm.DB, store *storage.Store,
 	gameGroup := r.Group("/game")
 	player := &game.Player{DB: database, Store: store, Cache: cache}
 	gameGroup.POST("/play", jwt.SoftJWTAuth(accountRepository, cache), player.Launch)
-	r.GET("/internal/game-asset", player.Resource)
 	gameGroup.POST("/listByAuthorID", gameHandler.ListByAuthorID)
 	gameGroup.POST("/getDetail", gameHandler.GetGameDetail)
 

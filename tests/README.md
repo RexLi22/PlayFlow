@@ -29,4 +29,6 @@ go -C backend test "-overlay=../tests/overlay.json" -count=1 -v ./...
 go -C backend vet "-overlay=../tests/overlay.json" ./...
 ```
 
-检查上传、异常 ZIP、跨账号访问、并发发布、入口签名、配套资源、重复启动、热度、五种 Feed、互动与通知。测试不会验证特定游戏引擎的画面与操作。
+端到端测试覆盖上传、异常 ZIP、跨账号访问、并发发布、入口签名、配套资源、重复启动、热度、五种 Feed、互动与通知，并验证 V8 回滚到 V5 再更新到 V9、保留五个版本和异步清理。测试不会验证特定游戏引擎的画面与操作。
+
+单独验证资源直连时，只启动 MinIO 和 Nginx，按上文设置存储环境变量并启用 `PLAYFLOW_STORAGE_TEST`，执行 `go -C backend test "-overlay=../tests/overlay.json" -count=1 -v ./internal/storage`。测试使用独立对象，无需启动 Go API、MySQL 或 Redis。

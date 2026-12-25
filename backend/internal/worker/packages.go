@@ -25,10 +25,18 @@ func RunLaunches(ctx context.Context, ch *amqp.Channel, db *gorm.DB, cache *cach
 
 func RunPackages(ctx context.Context, ch *amqp.Channel, packages *game.Packages) error {
 	return runJobs(ctx, ch, rabbitmq.PackageQueue, func(msg game.OutboxMsg) error {
-		if msg.EventType != game.EventPackageUploaded || msg.PackageID == 0 {
+		if msg.PackageID == 0 {
 			return errInvalidJob
 		}
-		return packages.Process(ctx, msg.PackageID)
+		switch msg.EventType {
+		case game.EventPackageUploaded:
+			return packages.Process(ctx, msg.PackageID)
+		case game.EventVersionRetired:
+			if msg.GameID != 0 {
+				return packages.CleanupVersion(ctx, msg.GameID, msg.PackageID)
+			}
+		}
+		return errInvalidJob
 	})
 }
 

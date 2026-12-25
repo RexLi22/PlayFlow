@@ -23,14 +23,6 @@ const (
 	maxExpanded = 500 << 20
 )
 
-var mimeTypes = map[string]string{
-	".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript",
-	".json": "application/json", ".wasm": "application/wasm", ".bin": "application/octet-stream",
-	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".avif": "image/avif", ".gif": "image/gif", ".ico": "image/x-icon",
-	".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".webm": "video/webm",
-	".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".txt": "text/plain",
-}
-
 func inspect(z *zip.Reader) error {
 	if len(z.File) > maxFiles {
 		return invalidPackage("too many ZIP entries")
@@ -55,7 +47,7 @@ func inspect(z *zip.Reader) error {
 			continue
 		}
 		ext := strings.ToLower(path.Ext(name))
-		if !f.Mode().IsRegular() || mimeTypes[ext] == "" || (ext == ".html" && name != "index.html") {
+		if !f.Mode().IsRegular() || storage.ContentType(ext) == "" || (ext == ".html" && name != "index.html") {
 			return invalidPackage("unsupported resource type or extra HTML file")
 		}
 		if f.UncompressedSize64 > maxExpanded-total {
@@ -76,6 +68,7 @@ type objectStore interface {
 	Put(context.Context, string, string, io.Reader, int64, string) error
 	OpenPackage(context.Context, string) (io.ReadCloser, error)
 	Remove(context.Context, string, string) error
+	RemoveRelease(context.Context, uint, string, string) error
 }
 
 func unpack(ctx context.Context, store objectStore, v *GameVersion) error {
@@ -138,7 +131,7 @@ func unpack(ctx context.Context, store objectStore, v *GameVersion) error {
 		if _, err := temp.Seek(0, 0); err != nil {
 			return err
 		}
-		if err := store.Put(ctx, storage.Games, v.ResourcePrefix+f.Name, temp, n, mimeTypes[strings.ToLower(path.Ext(f.Name))]); err != nil {
+		if err := store.Put(ctx, storage.Games, v.ResourcePrefix+f.Name, temp, n, storage.ContentType(path.Ext(f.Name))); err != nil {
 			return fmt.Errorf("store game resource: %w", err)
 		}
 	}

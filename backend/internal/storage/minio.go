@@ -8,7 +8,8 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"strings"
+	"regexp"
+	"slices"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -49,7 +50,7 @@ func New() (*Store, error) {
 	return &Store{client: internal, signer: public}, nil
 }
 
-// 两个存储桶都保持私有。签名使用浏览器访问的代理地址，不能使用容器内网地址。
+// 原包桶保持私有。游戏桶只允许匿名读取配套文件，入口仍需签名。
 func (s *Store) Init(ctx context.Context) error {
 	for _, bucket := range []string{Packages, Games} {
 		ok, err := s.client.BucketExists(ctx, bucket)
@@ -64,6 +65,12 @@ func (s *Store) Init(ctx context.Context) error {
 		policy, err := s.client.GetBucketPolicy(ctx, bucket)
 		if err != nil {
 			return err
+		}
+		if bucket == Games {
+			if err := s.initAssetPolicy(ctx, policy); err != nil {
+				return err
+			}
+			continue
 		}
 		if policy != "" {
 			return fmt.Errorf("expected private bucket without anonymous access policy: %s", bucket)
@@ -84,8 +91,43 @@ func (s *Store) OpenPackage(ctx context.Context, key string) (io.ReadCloser, err
 func (s *Store) Remove(ctx context.Context, bucket, key string) error {
 	return s.client.RemoveObject(ctx, bucket, key, minio.RemoveObjectOptions{})
 }
-func (s *Store) Sign(ctx context.Context, key string) (*url.URL, error) {
-	if !strings.HasPrefix(key, "releases/") || path.Clean(key) != key {
+
+var releasePrefix = regexp.MustCompile("^releases/[0-9a-f]{32}/$")
+
+func ValidReleasePrefix(prefix string) bool {
+	return releasePrefix.MatchString(prefix)
+}
+
+// 目录与原包必须对应同一次上传，拒绝空前缀、上级目录和不匹配的原包。
+func (s *Store) RemoveRelease(ctx context.Context, authorID uint, prefix, packageKey string) error {
+	if !ValidReleasePrefix(prefix) || packageKey != fmt.Sprintf("%d/%s.zip", authorID, path.Base(prefix)) {
+		return errors.New("invalid release or package path")
+	}
+	var objects []minio.ObjectInfo
+	for obj := range s.client.ListObjectsIter(ctx, Games, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+		if obj.Err != nil {
+			return obj.Err
+		}
+		objects = append(objects, minio.ObjectInfo{Key: obj.Key})
+	}
+	results, err := s.client.RemoveObjectsWithIter(ctx, Games, slices.Values(objects), minio.RemoveObjectsOptions{})
+	if err != nil {
+		return err
+	}
+	for result := range results {
+		if result.Err != nil {
+			return result.Err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Remove(ctx, Packages, packageKey)
+}
+
+func (s *Store) SignEntry(ctx context.Context, key string) (*url.URL, error) {
+	dir, file := path.Split(key)
+	if !ValidReleasePrefix(dir) || file != "index.html" {
 		return nil, errors.New("invalid resource path")
 	}
 	return s.signer.PresignedGetObject(ctx, Games, key, EntryTTL, nil)

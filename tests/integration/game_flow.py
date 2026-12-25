@@ -171,7 +171,7 @@ def run():
     assert conn.get(base + "assets/data.json?v=1", timeout=6).json() == {"value": 2}
     assert conn.get(base + "assets/other.html", timeout=6).status_code == 403
     unknown = base.split("releases/")[0] + "releases/" + "0" * 32 + "/main.js"
-    assert conn.get(unknown, timeout=6).status_code == 403
+    assert conn.get(unknown, timeout=6).status_code in (403, 404)
     print("PASS signed launch, public JS and JSON")
 
     # 游客签发一次入口，只计启动次数。两个登录玩家各自有独立的滚动冷却期。
@@ -245,12 +245,12 @@ def run():
     eventually(counters, lambda pair: pair == (8, 7))
 
     # 已有作品是 V1。用不同的入口内容验证切换后真正加载的游戏版本。
-    def new_package(label):
+    def new_package(label, number=2):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as z:
             z.writestr("index.html", f"<html>{label}</html>")
             z.writestr("assets/main.js", f'document.title="{label}"')
-            z.writestr("assets/level2.json", '{"version":2}')
+            z.writestr("assets/level2.json", '{"version":%d}' % number)
         return package(
             api(
                 "/game/uploadGame",
@@ -340,6 +340,47 @@ def run():
     print("PASS historical assets after update and rollback, unsigned HTML denied")
     eventually(counters, lambda pair: pair == (11, 7))
     print("PASS V1 -> V2 -> V1 -> V3, ownership, duplicate update and rollback")
+
+    # 包的上传顺序和版本号不同，淘汰必须按版本号排序。
+    versions = {1: v1, 2: v2, 3: v3}
+
+    def release(number):
+        pid = new_package(f"version {number}", number)["package_id"]
+        versions[number] = pid
+        result = api("/game/updateVersion", dict(ref, package_id=pid), a)
+        assert result["version"] == number
+        check_versions(
+            pid, [(i, versions[i]) for i in range(number, max(0, number - 5), -1)]
+        )
+
+    for number in range(4, 9):
+        release(number)
+    api("/game/rollbackVersion", dict(ref, target_version_id=v3), a, code=404)
+    v8_entry = api("/game/play", ref)["entry_url"]
+    api("/game/rollbackVersion", dict(ref, target_version_id=versions[5]), a)
+    check_versions(versions[5], [(i, versions[i]) for i in range(8, 3, -1)])
+    assert api("/game/play", ref)["version"] == 5
+    check_history(v8_entry.split("index.html?")[0], 8, "version 8")
+    release(9)
+    api("/game/rollbackVersion", dict(ref, target_version_id=versions[4]), a, code=404)
+    api("/game/rollbackVersion", dict(ref, target_version_id=versions[5]), a)
+    check_versions(versions[5], [(i, versions[i]) for i in range(9, 4, -1)])
+    assert conn.get(v8_entry, timeout=6).text == "<html>version 8</html>"
+
+    # 等待异步任务删完记录，并检查旧签名指向的入口和配套文件都已消失。
+    def package_status(pid):
+        return conn.post(
+            url + "/game/packageStatus",
+            json={"package_id": pid},
+            headers={"Authorization": "Bearer " + a["token"]},
+            timeout=6,
+        ).status_code
+
+    eventually(lambda: package_status(versions[4]), lambda status: status == 404)
+    assert all(package_status(versions[i]) == 404 for i in range(1, 5))
+    assert conn.get(entry, timeout=6).status_code in (403, 404)
+    assert conn.get(base + "assets/main.js", timeout=6).status_code in (403, 404)
+    print("PASS latest five versions, V8 -> V5 -> V9, retired versions removed")
 
 
 if __name__ == "__main__":
