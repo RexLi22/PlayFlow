@@ -1,15 +1,15 @@
-package video
+package game
 
 import (
 	"crypto/md5"
 	"encoding/json"
 	"errors"
-	redis2 "feed-video/internal/middleware/redis"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	redis2 "playflow/internal/middleware/redis"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -97,7 +97,11 @@ func (h *ChunkUploadHandler) InitChunkUpload(c *gin.Context) {
 		return
 	}
 
-	if req.FileSize > MaxVideoSize {
+	if !isGamePackage(req.Filename) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "only .zip game packages are supported"})
+		return
+	}
+	if req.FileSize > MaxGameSize {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "file size exceeds 200MB limit"})
 		return
 	}
@@ -340,7 +344,7 @@ func (h *ChunkUploadHandler) CompleteChunkUpload(c *gin.Context) {
 	}
 
 	date := time.Now().Format("20060102")
-	relDir := filepath.Join("videos", fmt.Sprintf("%d", accountID), date)
+	relDir := filepath.Join("games", fmt.Sprintf("%d", accountID), date)
 	absDir := filepath.Join(UploadRoot, relDir)
 	if err := os.MkdirAll(absDir, 0o755); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create output dir"})
@@ -352,7 +356,8 @@ func (h *ChunkUploadHandler) CompleteChunkUpload(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate filename"})
 		return
 	}
-	finalPath := filepath.Join(absDir, filename+".mp4")
+	filename += gamePackageExt
+	finalPath := filepath.Join(absDir, filename)
 
 	finalFile, err := os.Create(finalPath)
 	if err != nil {
@@ -390,11 +395,11 @@ func (h *ChunkUploadHandler) CompleteChunkUpload(c *gin.Context) {
 	_ = h.cache.Del(c.Request.Context(), h.sessionKey(req.UploadID))
 	_ = h.cache.Del(c.Request.Context(), h.hashKey(accountID, session.FileHash))
 
-	urlPath := fmt.Sprintf("/static/videos/%d/%s/%s.mp4", accountID, date, filename)
-	playURL := buildAbsoluteURL(c, urlPath)
+	urlPath := fmt.Sprintf("/static/games/%d/%s/%s", accountID, date, filename)
+	gameURL := buildAbsoluteURL(c, urlPath)
 
 	c.JSON(http.StatusOK, gin.H{
-		"url":      playURL,
-		"play_url": playURL,
+		"url":      gameURL,
+		"game_url": gameURL,
 	})
 }

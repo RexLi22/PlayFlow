@@ -26,7 +26,7 @@ type CommentEvent struct {
 	Action     string    `json:"action"`
 	CommentID  uint      `json:"comment_id,omitempty"`
 	Username   string    `json:"username,omitempty"`
-	VideoID    uint      `json:"video_id,omitempty"`
+	GameID     uint      `json:"game_id,omitempty"`
 	AuthorID   uint      `json:"author_id,omitempty"`
 	Content    string    `json:"content,omitempty"`
 	OccurredAt time.Time `json:"occurred_at"`
@@ -54,10 +54,10 @@ func NewCommentMQ(base *Client) (*CommentMQ, error) {
 	return &CommentMQ{ch: ch}, nil
 }
 
-func (c *CommentMQ) Publish(ctx context.Context, username string, videoID, authorID uint, content string) error {
+func (c *CommentMQ) Publish(ctx context.Context, username string, gameID, authorID uint, content string) error {
 	return c.publish(ctx, "publish", commentPublishRK, CommentEvent{
 		Username: username,
-		VideoID:  videoID,
+		GameID:   gameID,
 		AuthorID: authorID,
 		Content:  content,
 	})

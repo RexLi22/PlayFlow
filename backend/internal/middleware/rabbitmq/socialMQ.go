@@ -23,7 +23,7 @@ type SocialEvent struct {
 	EventID    string    `json:"event_id"`
 	Action     string    `json:"action"`
 	FollowerID uint      `json:"follower_id"`
-	VloggerID  uint      `json:"vlogger_id"`
+	CreatorID  uint      `json:"creator_id"`
 	OccurredAt time.Time `json:"occurred_at"`
 }
 
@@ -49,20 +49,20 @@ func NewSocialMQ(base *Client) (*SocialMQ, error) {
 	return &SocialMQ{ch: ch}, nil
 }
 
-func (s *SocialMQ) Follow(ctx context.Context, followerID, vloggerID uint) error {
-	return s.publish(ctx, "follow", socialFollowRK, followerID, vloggerID)
+func (s *SocialMQ) Follow(ctx context.Context, followerID, creatorID uint) error {
+	return s.publish(ctx, "follow", socialFollowRK, followerID, creatorID)
 }
 
-func (s *SocialMQ) UnFollow(ctx context.Context, followerID, vloggerID uint) error {
-	return s.publish(ctx, "unfollow", socialUnfollowRK, followerID, vloggerID)
+func (s *SocialMQ) UnFollow(ctx context.Context, followerID, creatorID uint) error {
+	return s.publish(ctx, "unfollow", socialUnfollowRK, followerID, creatorID)
 }
 
-func (s *SocialMQ) publish(ctx context.Context, action, routingKey string, followerID, vloggerID uint) error {
+func (s *SocialMQ) publish(ctx context.Context, action, routingKey string, followerID, creatorID uint) error {
 	if s == nil || s.ch == nil {
 		return errors.New("social mq is not initialized")
 	}
-	if followerID == 0 || vloggerID == 0 {
-		return errors.New("followerID and vloggerID are required")
+	if followerID == 0 || creatorID == 0 {
+		return errors.New("followerID and creatorID are required")
 	}
 
 	id, err := newEventID(16)
@@ -74,7 +74,7 @@ func (s *SocialMQ) publish(ctx context.Context, action, routingKey string, follo
 		EventID:    id,
 		Action:     action,
 		FollowerID: followerID,
-		VloggerID:  vloggerID,
+		CreatorID:  creatorID,
 		OccurredAt: time.Now().UTC(),
 	}
 	return PublishJSON(ctx, s.ch, socialExchange, routingKey, event)

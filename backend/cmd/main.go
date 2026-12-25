@@ -3,17 +3,17 @@ package main
 import (
 	"context"
 	"errors"
-	"feed-video/internal/auth"
-	config2 "feed-video/internal/config"
-	"feed-video/internal/db"
-	"feed-video/internal/http"
-	"feed-video/internal/middleware/rabbitmq"
-	"feed-video/internal/middleware/redis"
-	"feed-video/internal/observability"
-	"feed-video/internal/worker"
 	"fmt"
 	"log"
 	"os"
+	"playflow/internal/auth"
+	config2 "playflow/internal/config"
+	"playflow/internal/db"
+	"playflow/internal/http"
+	"playflow/internal/middleware/rabbitmq"
+	"playflow/internal/middleware/redis"
+	"playflow/internal/observability"
+	"playflow/internal/worker"
 	"strconv"
 	"time"
 
@@ -201,7 +201,7 @@ func run() error {
 	}
 
 	worker.StartOutboxPoller(database, tmq)
-	worker.StartTimelineConsumer(cache, rmq, "video.timeline.update.queue")
+	worker.StartTimelineConsumer(cache, rmq, "game.timeline.update.queue")
 
 	pprofServer, err := observability.NewPprofServer(
 		"API",

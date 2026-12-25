@@ -1,23 +1,23 @@
 package social
 
-import "feed-video/internal/account"
+import "playflow/internal/account"
 
 type Social struct {
 	ID         uint `gorm:"primaryKey"`
-	FollowerID uint `gorm:"not null;index:idx_social_follower;uniqueIndex:idx_social_follower_vlogger"`
-	VloggerID  uint `gorm:"not null;index:idx_social_vlogger;uniqueIndex:idx_social_follower_vlogger"`
+	FollowerID uint `gorm:"not null;index:idx_social_follower;uniqueIndex:idx_social_follower_creator"`
+	CreatorID  uint `gorm:"not null;index:idx_social_creator;uniqueIndex:idx_social_follower_creator"`
 }
 
 type FollowRequest struct {
-	VloggerID uint `json:"vlogger_id"`
+	CreatorID uint `json:"creator_id"`
 }
 
 type UnfollowRequest struct {
-	VloggerID uint `json:"vlogger_id"`
+	CreatorID uint `json:"creator_id"`
 }
 
 type GetAllFollowersRequest struct {
-	VloggerID uint `json:"vlogger_id"`
+	CreatorID uint `json:"creator_id"`
 }
 
 type GetAllFollowersResponse struct {
@@ -25,16 +25,16 @@ type GetAllFollowersResponse struct {
 	FollowerCount int64              `json:"follower_count"`
 }
 
-type GetAllVloggersRequest struct {
+type GetAllCreatorsRequest struct {
 	FollowerID uint `json:"follower_id"`
 }
 
-type GetAllVloggersResponse struct {
-	Vloggers     []*account.Account `json:"vloggers"`
-	VloggerCount int64              `json:"vlogger_count"`
+type GetAllCreatorsResponse struct {
+	Creators     []*account.Account `json:"creators"`
+	CreatorCount int64              `json:"creator_count"`
 }
 
 type SocialCounts struct {
 	FollowerCount int64 `json:"follower_count"`
-	VloggerCount  int64 `json:"vlogger_count"`
+	CreatorCount  int64 `json:"creator_count"`
 }

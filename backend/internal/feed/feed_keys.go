@@ -1,6 +1,6 @@
 package feed
 
-import redis2 "feed-video/internal/middleware/redis"
+import redis2 "playflow/internal/middleware/redis"
 
 const (
 	InboxKeepCount  = 1000

@@ -3,18 +3,18 @@ package main
 import (
 	"context"
 	"errors"
-	"feed-video/internal/config"
-	"feed-video/internal/db"
-	"feed-video/internal/middleware/rabbitmq"
-	"feed-video/internal/middleware/redis"
-	"feed-video/internal/observability"
-	"feed-video/internal/social"
-	"feed-video/internal/video"
-	"feed-video/internal/worker"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
+	"playflow/internal/config"
+	"playflow/internal/db"
+	"playflow/internal/game"
+	"playflow/internal/middleware/rabbitmq"
+	"playflow/internal/middleware/redis"
+	"playflow/internal/observability"
+	"playflow/internal/social"
+	"playflow/internal/worker"
 	"strconv"
 	"syscall"
 	"time"
@@ -111,11 +111,11 @@ func run() error {
 		return fmt.Errorf("declare topology: %w", err)
 	}
 
-	likeRepo := video.NewLikeRepo(database)
-	videoRepo := video.NewVideoRepo(database)
-	commentRepo := video.NewCommentRepo(database)
+	likeRepo := game.NewLikeRepo(database)
+	gameRepo := game.NewGameRepo(database)
+	commentRepo := game.NewCommentRepo(database)
 	socialRepo := social.NewSocialRepo(database)
-	likeService := video.NewLikeService(likeRepo, videoRepo, cache, nil, nil)
+	likeService := game.NewLikeService(likeRepo, gameRepo, cache, nil, nil)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	pprofServer, err := observability.NewPprofServer(
@@ -139,10 +139,10 @@ func run() error {
 		return worker.NewLikeWorker(ch, likeService, rabbitmq.LikeQueueName).Run(ctx)
 	})
 	go runWorkerWithRetry(ctx, "CommentWorker", conn, func(ch *amqp.Channel) error {
-		return worker.NewCommentWorker(ch, commentRepo, videoRepo, rabbitmq.CommentQueueName).Run(ctx)
+		return worker.NewCommentWorker(ch, commentRepo, gameRepo, rabbitmq.CommentQueueName).Run(ctx)
 	})
 	go runWorkerWithRetry(ctx, "SocialWorker", conn, func(ch *amqp.Channel) error {
-		return worker.NewSocialWorker(ch, socialRepo, cache, videoRepo, rabbitmq.SocialQueueName, cfg.Feed.FanoutThreshold).Run(ctx)
+		return worker.NewSocialWorker(ch, socialRepo, cache, gameRepo, rabbitmq.SocialQueueName, cfg.Feed.FanoutThreshold).Run(ctx)
 	})
 	if cache != nil {
 		go runWorkerWithRetry(ctx, "PopularityWorker", conn, func(ch *amqp.Channel) error {
@@ -152,7 +152,7 @@ func run() error {
 			return worker.NewFanoutWorker(
 				ch,
 				cache,
-				videoRepo,
+				gameRepo,
 				socialRepo,
 				rabbitmq.FanoutQueueName,
 				cfg.Feed.FanoutThreshold,
@@ -238,12 +238,12 @@ func declareTopology(conn *amqp.Connection, withRedis bool) error {
 				exchange string
 				queue    string
 				binding  string
-			}{"video.popularity.events", rabbitmq.PopularityQueueName, "video.popularity.*"},
+			}{"game.popularity.events", rabbitmq.PopularityQueueName, "game.popularity.*"},
 			struct {
 				exchange string
 				queue    string
 				binding  string
-			}{"video.timeline.events", rabbitmq.FanoutQueueName, "video.timeline.publish"},
+			}{"game.timeline.events", rabbitmq.FanoutQueueName, "game.timeline.publish"},
 		)
 	}
 

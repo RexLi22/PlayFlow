@@ -2,17 +2,17 @@ package http
 
 import (
 	"context"
-	"feed-video/internal/account"
-	"feed-video/internal/feed"
-	"feed-video/internal/message"
-	"feed-video/internal/middleware/jwt"
-	"feed-video/internal/middleware/rabbitmq"
-	"feed-video/internal/middleware/ratelimit"
-	redis2 "feed-video/internal/middleware/redis"
-	social2 "feed-video/internal/social"
-	"feed-video/internal/video"
-	"feed-video/internal/worker"
 	"log"
+	"playflow/internal/account"
+	"playflow/internal/feed"
+	"playflow/internal/game"
+	"playflow/internal/message"
+	"playflow/internal/middleware/jwt"
+	"playflow/internal/middleware/rabbitmq"
+	"playflow/internal/middleware/ratelimit"
+	redis2 "playflow/internal/middleware/redis"
+	social2 "playflow/internal/social"
+	"playflow/internal/worker"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -43,7 +43,7 @@ func SetRouter(database *gorm.DB,
 	//设置 multipart 文件解析的内存阈值
 	r.MaxMultipartMemory = 8 << 20
 	//把 /static 映射到上传根目录，让保存的文件能够通过 HTTP 访问
-	r.Static("/static", video.UploadRoot)
+	r.Static("/static", game.UploadRoot)
 
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok"})
@@ -105,29 +105,29 @@ func SetRouter(database *gorm.DB,
 	protectedAccountGroup.POST("/uploadAvatar", accountHandler.UploadAvatar)
 	protectedAccountGroup.POST("/updateProfile", accountHandler.UpdateProfile)
 
-	videoRepository := video.NewVideoRepo(database)
-	videoService := video.NewVideoService(videoRepository, cache)
-	videoHandler := video.NewVideoHandler(videoService)
-	chunkHandler := video.NewChunkUploadHandler(cache)
+	gameRepository := game.NewGameRepo(database)
+	gameService := game.NewGameService(gameRepository, cache)
+	gameHandler := game.NewGameHandler(gameService)
+	chunkHandler := game.NewChunkUploadHandler(cache)
 
-	videoGroup := r.Group("/video")
-	videoGroup.POST("/listByAuthorID", videoHandler.ListByAuthorID)
-	videoGroup.POST("/getDetail", videoHandler.GetVideoDetail)
+	gameGroup := r.Group("/game")
+	gameGroup.POST("/listByAuthorID", gameHandler.ListByAuthorID)
+	gameGroup.POST("/getDetail", gameHandler.GetGameDetail)
 
-	protectedVideoGroup := videoGroup.Group("")
-	protectedVideoGroup.Use(jwt.JWTAuth(accountRepository, cache))
-	protectedVideoGroup.POST("/uploadVideo", videoHandler.UploadVideo)
-	protectedVideoGroup.POST("/uploadCover", videoHandler.UploadCover)
-	protectedVideoGroup.POST("/publish", videoHandler.PublishVideo)
+	protectedGameGroup := gameGroup.Group("")
+	protectedGameGroup.Use(jwt.JWTAuth(accountRepository, cache))
+	protectedGameGroup.POST("/uploadGame", gameHandler.UploadGame)
+	protectedGameGroup.POST("/uploadCover", gameHandler.UploadCover)
+	protectedGameGroup.POST("/publish", gameHandler.PublishGame)
 
-	protectedVideoGroup.POST("/chunk/init", chunkHandler.InitChunkUpload)
-	protectedVideoGroup.POST("/chunk/upload", chunkHandler.UploadChunk)
-	protectedVideoGroup.POST("/chunk/status", chunkHandler.ChunkStatus)
-	protectedVideoGroup.POST("/chunk/complete", chunkHandler.CompleteChunkUpload)
+	protectedGameGroup.POST("/chunk/init", chunkHandler.InitChunkUpload)
+	protectedGameGroup.POST("/chunk/upload", chunkHandler.UploadChunk)
+	protectedGameGroup.POST("/chunk/status", chunkHandler.ChunkStatus)
+	protectedGameGroup.POST("/chunk/complete", chunkHandler.CompleteChunkUpload)
 
-	likeRepository := video.NewLikeRepo(database)
-	likeService := video.NewLikeService(likeRepository, videoRepository, cache, likeMQ, popularityMQ)
-	likeHandler := video.NewLikeHandler(likeService)
+	likeRepository := game.NewLikeRepo(database)
+	likeService := game.NewLikeService(likeRepository, gameRepository, cache, likeMQ, popularityMQ)
+	likeHandler := game.NewLikeHandler(likeService)
 
 	likeGroup := r.Group("/like")
 	protectedLikeGroup := likeGroup.Group("")
@@ -135,11 +135,11 @@ func SetRouter(database *gorm.DB,
 	protectedLikeGroup.POST("/like", likeLimiter, likeHandler.Like)
 	protectedLikeGroup.POST("/unlike", likeLimiter, likeHandler.Unlike)
 	protectedLikeGroup.GET("/isLiked", likeHandler.IsLiked)
-	protectedLikeGroup.POST("/listMyLikedVideos", likeHandler.ListMyLikedVideos)
+	protectedLikeGroup.POST("/listMyLikedGames", likeHandler.ListMyLikedGames)
 
-	commentRepository := video.NewCommentRepo(database)
-	commentService := video.NewCommentService(commentRepository, videoRepository, cache, commentMQ, popularityMQ)
-	commentHandler := video.NewCommentHandler(commentService, accountService)
+	commentRepository := game.NewCommentRepo(database)
+	commentService := game.NewCommentService(commentRepository, gameRepository, cache, commentMQ, popularityMQ)
+	commentHandler := game.NewCommentHandler(commentService, accountService)
 
 	commentGroup := r.Group("/comment")
 	commentGroup.POST("/listAll", commentHandler.GetAllComments)
@@ -170,10 +170,10 @@ func SetRouter(database *gorm.DB,
 			return
 		}
 
-		videoCount, _ := videoRepository.CountByAuthor(c.Request.Context(), req.AccountID)
-		totalLikes, _ := videoRepository.TotalLikesByAuthor(c.Request.Context(), req.AccountID)
+		gameCount, _ := gameRepository.CountByAuthor(c.Request.Context(), req.AccountID)
+		totalLikes, _ := gameRepository.TotalLikesByAuthor(c.Request.Context(), req.AccountID)
 		followerCount, _ := socialRepository.CountFollowers(c.Request.Context(), req.AccountID)
-		vloggerCount, _ := socialRepository.CountVloggers(c.Request.Context(), req.AccountID)
+		creatorCount, _ := socialRepository.CountCreators(c.Request.Context(), req.AccountID)
 
 		c.JSON(200, account.GetProfileResponse{
 			Account: account.FindByIDResponse{
@@ -182,10 +182,10 @@ func SetRouter(database *gorm.DB,
 				AvatarURL: acc.AvatarURL,
 				Bio:       acc.Bio,
 			},
-			VideoCount:    videoCount,
+			GameCount:     gameCount,
 			TotalLikes:    totalLikes,
 			FollowerCount: followerCount,
-			VloggerCount:  vloggerCount,
+			CreatorCount:  creatorCount,
 		})
 	})
 
@@ -195,7 +195,7 @@ func SetRouter(database *gorm.DB,
 	protectedSocialGroup.POST("/follow", socialLimiter, socialHandler.Follow)
 	protectedSocialGroup.POST("/unfollow", socialLimiter, socialHandler.Unfollow)
 	protectedSocialGroup.POST("/getAllFollowers", socialHandler.GetAllFollowers)
-	protectedSocialGroup.POST("/getAllVloggers", socialHandler.GetAllVloggers)
+	protectedSocialGroup.POST("/getAllCreators", socialHandler.GetAllCreators)
 	protectedSocialGroup.POST("/getCounts", socialHandler.GetCounts)
 
 	feedRepository := feed.NewFeedRepo(database)

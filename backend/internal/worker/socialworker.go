@@ -4,17 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"feed-video/internal/feed"
-	redis2 "feed-video/internal/middleware/redis"
-	"feed-video/internal/video"
 	"log"
+	"playflow/internal/feed"
+	"playflow/internal/game"
+	redis2 "playflow/internal/middleware/redis"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 	amqp "github.com/rabbitmq/amqp091-go"
 
-	"feed-video/internal/middleware/rabbitmq"
-	"feed-video/internal/social"
+	"playflow/internal/middleware/rabbitmq"
+	"playflow/internal/social"
 )
 
 // SocialWorker 消费关注/取关事件，把关系落到 MySQL。
@@ -22,7 +22,7 @@ type SocialWorker struct {
 	ch        *amqp.Channel
 	repo      *social.SocialRepo
 	cache     *redis2.Client
-	videoRepo *video.VideoRepo
+	gameRepo  *game.GameRepo
 	queue     string
 	threshold int64
 }
@@ -31,7 +31,7 @@ func NewSocialWorker(
 	ch *amqp.Channel,
 	repo *social.SocialRepo,
 	cache *redis2.Client,
-	videoRepo *video.VideoRepo,
+	gameRepo *game.GameRepo,
 	queue string,
 	threshold int64,
 ) *SocialWorker {
@@ -39,7 +39,7 @@ func NewSocialWorker(
 		ch:        ch,
 		repo:      repo,
 		cache:     cache,
-		videoRepo: videoRepo,
+		gameRepo:  gameRepo,
 		queue:     queue,
 		threshold: threshold,
 	}
@@ -110,7 +110,7 @@ func (w *SocialWorker) process(ctx context.Context, body []byte) error {
 		// 解析事件失败，直接丢弃
 		return nil
 	}
-	if event.FollowerID == 0 || event.VloggerID == 0 {
+	if event.FollowerID == 0 || event.CreatorID == 0 {
 		return nil
 	}
 
@@ -118,7 +118,7 @@ func (w *SocialWorker) process(ctx context.Context, body []byte) error {
 	case "follow":
 		err := w.repo.Follow(ctx, &social.Social{
 			FollowerID: event.FollowerID,
-			VloggerID:  event.VloggerID,
+			CreatorID:  event.CreatorID,
 		})
 		if err != nil {
 			var mysqlErr *mysql.MySQLError
@@ -126,11 +126,11 @@ func (w *SocialWorker) process(ctx context.Context, body []byte) error {
 				return err
 			}
 		}
-		return w.backfillFollowingInbox(ctx, event.FollowerID, event.VloggerID)
+		return w.backfillFollowingInbox(ctx, event.FollowerID, event.CreatorID)
 	case "unfollow":
 		return w.repo.Unfollow(ctx, &social.Social{
 			FollowerID: event.FollowerID,
-			VloggerID:  event.VloggerID,
+			CreatorID:  event.CreatorID,
 		})
 	default:
 		log.Printf("social worker: unknown action %q, drop", event.Action)
@@ -138,28 +138,28 @@ func (w *SocialWorker) process(ctx context.Context, body []byte) error {
 	}
 }
 
-func (w *SocialWorker) backfillFollowingInbox(ctx context.Context, followerID, vloggerID uint) error {
+func (w *SocialWorker) backfillFollowingInbox(ctx context.Context, followerID, creatorID uint) error {
 	if w.cache == nil {
 		return nil
 	}
 
-	count, err := w.repo.CountFollowers(ctx, vloggerID)
+	count, err := w.repo.CountFollowers(ctx, creatorID)
 	if err != nil {
 		return err
 	}
 	if count >= w.threshold {
-		log.Printf("social worker: vlogger=%d followers=%d >= threshold=%d, skip backfill",
-			vloggerID, count, w.threshold)
+		log.Printf("social worker: creator=%d followers=%d >= threshold=%d, skip backfill",
+			creatorID, count, w.threshold)
 		return nil
 	}
 
-	entries, err := w.loadOutboxEntries(ctx, vloggerID)
+	entries, err := w.loadOutboxEntries(ctx, creatorID)
 	if err != nil {
 		return err
 	}
 	if len(entries) == 0 {
-		// 历史视频没有经过 Fanout 事件：从 MySQL 补，并顺手把作者发件箱建起来
-		entries, err = w.loadAuthorVideos(ctx, vloggerID)
+		// 历史游戏没有经过 Fanout 事件：从 MySQL 补，并顺手把作者发件箱建起来
+		entries, err = w.loadAuthorGames(ctx, creatorID)
 		if err != nil {
 			return err
 		}
@@ -183,8 +183,8 @@ func (w *SocialWorker) backfillFollowingInbox(ctx context.Context, followerID, v
 	return w.cache.ZAddMany(ctx, inboxEntries, feed.InboxKeepCount)
 }
 
-func (w *SocialWorker) loadOutboxEntries(ctx context.Context, vloggerID uint) ([]redis2.ZAddEntry, error) {
-	outboxKey := feed.OutboxKey(w.cache, vloggerID)
+func (w *SocialWorker) loadOutboxEntries(ctx context.Context, creatorID uint) ([]redis2.ZAddEntry, error) {
+	outboxKey := feed.OutboxKey(w.cache, creatorID)
 	members, err := w.cache.ZRevRangeByScoreWithScores(
 		ctx,
 		outboxKey,
@@ -206,19 +206,19 @@ func (w *SocialWorker) loadOutboxEntries(ctx context.Context, vloggerID uint) ([
 	return entries, nil
 }
 
-func (w *SocialWorker) loadAuthorVideos(ctx context.Context, vloggerID uint) ([]redis2.ZAddEntry, error) {
-	if w.videoRepo == nil {
-		return nil, errors.New("social worker: video repo is not initialized")
+func (w *SocialWorker) loadAuthorGames(ctx context.Context, creatorID uint) ([]redis2.ZAddEntry, error) {
+	if w.gameRepo == nil {
+		return nil, errors.New("social worker: game repo is not initialized")
 	}
 
-	videos, err := w.videoRepo.ListRecentByAuthor(ctx, vloggerID, feed.OutboxKeepCount)
+	games, err := w.gameRepo.ListRecentByAuthor(ctx, creatorID, feed.OutboxKeepCount)
 	if err != nil {
 		return nil, err
 	}
 
-	outboxKey := feed.OutboxKey(w.cache, vloggerID)
-	entries := make([]redis2.ZAddEntry, 0, len(videos))
-	for _, v := range videos {
+	outboxKey := feed.OutboxKey(w.cache, creatorID)
+	entries := make([]redis2.ZAddEntry, 0, len(games))
+	for _, v := range games {
 		entries = append(entries, redis2.ZAddEntry{
 			Key:    outboxKey,
 			Score:  float64(v.CreateTime.Unix()),

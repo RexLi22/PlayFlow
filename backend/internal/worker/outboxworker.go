@@ -3,13 +3,13 @@ package worker
 import (
 	"context"
 	"encoding/json"
-	redis2 "feed-video/internal/middleware/redis"
 	"fmt"
 	"log"
+	redis2 "playflow/internal/middleware/redis"
 	"time"
 
-	"feed-video/internal/middleware/rabbitmq"
-	"feed-video/internal/video"
+	"playflow/internal/game"
+	"playflow/internal/middleware/rabbitmq"
 
 	"gorm.io/gorm"
 )
@@ -29,9 +29,9 @@ func StartOutboxPoller(db *gorm.DB, tmq *rabbitmq.TimelineMQ) {
 
 	go func() {
 		for {
-			var messages []video.OutboxMsg
+			var messages []game.OutboxMsg
 
-			err := db.Where("status = ?", video.OutboxStatusPending).
+			err := db.Where("status = ?", game.OutboxStatusPending).
 				Order("id ASC").
 				Limit(outboxBatchSize).
 				Find(&messages).Error
@@ -46,23 +46,23 @@ func StartOutboxPoller(db *gorm.DB, tmq *rabbitmq.TimelineMQ) {
 			}
 
 			for _, msg := range messages {
-				if err := tmq.PublishVideo(
+				if err := tmq.PublishGame(
 					context.Background(), //返回一个空的 Context，这个 Context 永远不会被取消、没有截止时间、也不携带任何值
-					msg.VideoID,
+					msg.GameID,
 					msg.CreateTime,
 				); err != nil {
 					log.Printf(
-						"publish outbox message failed: id=%d video_id=%d err=%v",
+						"publish outbox message failed: id=%d game_id=%d err=%v",
 						msg.ID,
-						msg.VideoID,
+						msg.GameID,
 						err,
 					)
 					continue
 				}
 
-				if err := db.Model(&video.OutboxMsg{}).
-					Where("id = ? AND status = ?", msg.ID, video.OutboxStatusPending).
-					Update("status", video.OutboxStatusPublished).Error; err != nil {
+				if err := db.Model(&game.OutboxMsg{}).
+					Where("id = ? AND status = ?", msg.ID, game.OutboxStatusPending).
+					Update("status", game.OutboxStatusPublished).Error; err != nil {
 					log.Printf("mark outbox message published failed: id=%d err=%v", msg.ID, err)
 				}
 			}
@@ -70,7 +70,7 @@ func StartOutboxPoller(db *gorm.DB, tmq *rabbitmq.TimelineMQ) {
 	}()
 }
 
-// StartTimelineConsumer 消费时间线事件，把 video_id 写进 Redis 有序集合。
+// StartTimelineConsumer 消费时间线事件，把 game_id 写进 Redis 有序集合。
 func StartTimelineConsumer(
 	cache *redis2.Client,
 	rmq *rabbitmq.Client,
@@ -132,11 +132,11 @@ func StartTimelineConsumer(
 					ctx,
 					key,
 					float64(event.CreateTime),
-					fmt.Sprintf("%020d", event.VideoID),
+					fmt.Sprintf("%020d", event.GameID),
 				); err != nil {
 					log.Printf(
-						"timeline consumer: zadd failed: video_id=%d err=%v",
-						event.VideoID,
+						"timeline consumer: zadd failed: game_id=%d err=%v",
+						event.GameID,
 						err,
 					)
 					delivery.Nack(false, true) // 重新入队，稍后再投

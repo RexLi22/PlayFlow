@@ -1,4 +1,4 @@
-package video
+package game
 
 const ChunkSize = 5 << 20 // 5 MiB
 

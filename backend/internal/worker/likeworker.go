@@ -9,19 +9,19 @@ import (
 
 	amqp "github.com/rabbitmq/amqp091-go"
 
-	"feed-video/internal/middleware/rabbitmq"
-	"feed-video/internal/video"
+	"playflow/internal/game"
+	"playflow/internal/middleware/rabbitmq"
 )
 
 // LikeWorker 消费点赞/取消点赞事件，把关系与计数落到 MySQL。
 // 依赖保持项目的 LikeService（事务封装在 LikeRepo 里），只把形态改成原版的结构体 + Run。
 type LikeWorker struct {
 	ch      *amqp.Channel
-	service *video.LikeService
+	service *game.LikeService
 	queue   string
 }
 
-func NewLikeWorker(ch *amqp.Channel, service *video.LikeService, queue string) *LikeWorker {
+func NewLikeWorker(ch *amqp.Channel, service *game.LikeService, queue string) *LikeWorker {
 	return &LikeWorker{ch: ch, service: service, queue: queue}
 }
 
@@ -90,15 +90,15 @@ func (w *LikeWorker) process(ctx context.Context, body []byte) error {
 		// 解析事件失败，直接丢弃
 		return nil
 	}
-	if event.UserID == 0 || event.VideoID == 0 {
+	if event.UserID == 0 || event.GameID == 0 {
 		return nil
 	}
 
 	switch event.Action {
 	case "like":
-		return w.service.ApplyLike(ctx, event.UserID, event.VideoID)
+		return w.service.ApplyLike(ctx, event.UserID, event.GameID)
 	case "unlike":
-		return w.service.ApplyUnlike(ctx, event.UserID, event.VideoID)
+		return w.service.ApplyUnlike(ctx, event.UserID, event.GameID)
 	default:
 		log.Printf("like worker: unknown action %q, drop", event.Action)
 		return nil

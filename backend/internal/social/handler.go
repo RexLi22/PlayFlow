@@ -2,9 +2,9 @@ package social
 
 import (
 	"errors"
-	"feed-video/internal/account"
 	"log"
 	"net/http"
+	"playflow/internal/account"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -24,8 +24,8 @@ func (h *SocialHandler) Follow(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
 		return
 	}
-	if req.VloggerID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "vlogger_id is required"})
+	if req.CreatorID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "creator_id is required"})
 		return
 	}
 
@@ -35,7 +35,7 @@ func (h *SocialHandler) Follow(c *gin.Context) {
 		return
 	}
 
-	social := &Social{FollowerID: accountID, VloggerID: req.VloggerID}
+	social := &Social{FollowerID: accountID, CreatorID: req.CreatorID}
 	if err := h.service.Follow(c.Request.Context(), social); err != nil {
 		h.writeSocialError(c, err, "follow")
 		return
@@ -50,8 +50,8 @@ func (h *SocialHandler) Unfollow(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
 		return
 	}
-	if req.VloggerID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "vlogger_id is required"})
+	if req.CreatorID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "creator_id is required"})
 		return
 	}
 
@@ -61,7 +61,7 @@ func (h *SocialHandler) Unfollow(c *gin.Context) {
 		return
 	}
 
-	social := &Social{FollowerID: accountID, VloggerID: req.VloggerID}
+	social := &Social{FollowerID: accountID, CreatorID: req.CreatorID}
 	if err := h.service.Unfollow(c.Request.Context(), social); err != nil {
 		h.writeSocialError(c, err, "unfollow")
 		return
@@ -78,8 +78,8 @@ func (h *SocialHandler) writeSocialError(c *gin.Context, err error, action strin
 		c.JSON(http.StatusConflict, gin.H{"error": ErrAlreadyFollow.Error()})
 	case errors.Is(err, ErrNotFollowed):
 		c.JSON(http.StatusBadRequest, gin.H{"error": ErrNotFollowed.Error()})
-	case errors.Is(err, ErrVloggerNotFound):
-		c.JSON(http.StatusNotFound, gin.H{"error": ErrVloggerNotFound.Error()})
+	case errors.Is(err, ErrCreatorNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": ErrCreatorNotFound.Error()})
 	default:
 		log.Printf("%s failed: %v", action, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to " + action})
@@ -93,16 +93,16 @@ func (h *SocialHandler) GetAllFollowers(c *gin.Context) {
 		return
 	}
 
-	vloggerID := req.VloggerID
-	if vloggerID == 0 {
-		vloggerID = c.GetUint("accountID")
-		if vloggerID == 0 {
+	creatorID := req.CreatorID
+	if creatorID == 0 {
+		creatorID = c.GetUint("accountID")
+		if creatorID == 0 {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "missing authenticated identity"})
 			return
 		}
 	}
 
-	followers, err := h.service.GetAllFollowers(c.Request.Context(), vloggerID)
+	followers, err := h.service.GetAllFollowers(c.Request.Context(), creatorID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "account not found"})
@@ -116,15 +116,15 @@ func (h *SocialHandler) GetAllFollowers(c *gin.Context) {
 		followers = []*account.Account{}
 	}
 
-	followerCount, _ := h.service.CountFollowers(c.Request.Context(), vloggerID)
+	followerCount, _ := h.service.CountFollowers(c.Request.Context(), creatorID)
 	c.JSON(http.StatusOK, GetAllFollowersResponse{
 		Followers:     followers,
 		FollowerCount: followerCount,
 	})
 }
 
-func (h *SocialHandler) GetAllVloggers(c *gin.Context) {
-	var req GetAllVloggersRequest
+func (h *SocialHandler) GetAllCreators(c *gin.Context) {
+	var req GetAllCreatorsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
 		return
@@ -139,24 +139,24 @@ func (h *SocialHandler) GetAllVloggers(c *gin.Context) {
 		}
 	}
 
-	vloggers, err := h.service.GetAllVloggers(c.Request.Context(), followerID)
+	creators, err := h.service.GetAllCreators(c.Request.Context(), followerID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "account not found"})
 			return
 		}
-		log.Printf("list vloggers failed: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list vloggers"})
+		log.Printf("list creators failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list creators"})
 		return
 	}
-	if vloggers == nil {
-		vloggers = []*account.Account{}
+	if creators == nil {
+		creators = []*account.Account{}
 	}
 
-	vloggerCount, _ := h.service.CountVloggers(c.Request.Context(), followerID)
-	c.JSON(http.StatusOK, GetAllVloggersResponse{
-		Vloggers:     vloggers,
-		VloggerCount: vloggerCount,
+	creatorCount, _ := h.service.CountCreators(c.Request.Context(), followerID)
+	c.JSON(http.StatusOK, GetAllCreatorsResponse{
+		Creators:     creators,
+		CreatorCount: creatorCount,
 	})
 }
 
@@ -168,10 +168,10 @@ func (h *SocialHandler) GetCounts(c *gin.Context) {
 	}
 
 	followerCount, _ := h.service.CountFollowers(c.Request.Context(), accountID)
-	vloggerCount, _ := h.service.CountVloggers(c.Request.Context(), accountID)
+	creatorCount, _ := h.service.CountCreators(c.Request.Context(), accountID)
 
 	c.JSON(http.StatusOK, SocialCounts{
 		FollowerCount: followerCount,
-		VloggerCount:  vloggerCount,
+		CreatorCount:  creatorCount,
 	})
 }

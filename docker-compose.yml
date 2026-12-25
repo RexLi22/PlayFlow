@@ -1,4 +1,4 @@
-name: feed-video
+name: playflow
 
 services:
   mysql:
@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: feed_root_password
-      MYSQL_DATABASE: feed_video
+      MYSQL_DATABASE: playflow
       MYSQL_USER: feed_app
       MYSQL_PASSWORD: feed_dev_password
       TZ: Asia/Shanghai
@@ -119,4 +119,3 @@ volumes:
   redis_data:
   rabbitmq_data:
   backend_uploads:
-

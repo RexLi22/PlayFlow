@@ -1,4 +1,4 @@
-package video
+package game
 
 import (
 	"context"
@@ -8,45 +8,45 @@ import (
 	"gorm.io/gorm"
 )
 
-var ErrVideoNotFound = errors.New("video not found")
+var ErrGameNotFound = errors.New("game not found")
 
-type VideoRepo struct {
+type GameRepo struct {
 	db *gorm.DB
 }
 
-func NewVideoRepo(db *gorm.DB) *VideoRepo {
-	return &VideoRepo{db: db}
+func NewGameRepo(db *gorm.DB) *GameRepo {
+	return &GameRepo{db: db}
 }
 
-func (repo *VideoRepo) GetVideoByID(
+func (repo *GameRepo) GetGameByID(
 	ctx context.Context,
 	id uint,
-) (*Video, error) {
-	var video Video
-	if err := repo.db.WithContext(ctx).First(&video, id).Error; err != nil {
+) (*Game, error) {
+	var game Game
+	if err := repo.db.WithContext(ctx).First(&game, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrVideoNotFound
+			return nil, ErrGameNotFound
 		}
-		return nil, fmt.Errorf("query video %d: %w", id, err)
+		return nil, fmt.Errorf("query game %d: %w", id, err)
 	}
-	return &video, nil
+	return &game, nil
 }
 
-func (repo *VideoRepo) ListByAuthorID(ctx context.Context, authorID uint) ([]Video, error) {
-	var videos []Video
+func (repo *GameRepo) ListByAuthorID(ctx context.Context, authorID uint) ([]Game, error) {
+	var games []Game
 	if err := repo.db.WithContext(ctx).
 		Where("author_id = ?", authorID).
 		Order("create_time desc").
 		Limit(200).
-		Find(&videos).Error; err != nil {
+		Find(&games).Error; err != nil {
 		return nil, err
 	}
-	return videos, nil
+	return games, nil
 }
 
-func (repo *VideoRepo) IsExist(ctx context.Context, id uint) (bool, error) {
-	var video Video
-	if err := repo.db.WithContext(ctx).First(&video, id).Error; err != nil {
+func (repo *GameRepo) IsExist(ctx context.Context, id uint) (bool, error) {
+	var game Game
+	if err := repo.db.WithContext(ctx).First(&game, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil
 		}
@@ -55,8 +55,8 @@ func (repo *VideoRepo) IsExist(ctx context.Context, id uint) (bool, error) {
 	return true, nil
 }
 
-func (repo *VideoRepo) ChangePopularity(ctx context.Context, id uint, change int64) error {
-	if err := repo.db.WithContext(ctx).Model(&Video{}).
+func (repo *GameRepo) ChangePopularity(ctx context.Context, id uint, change int64) error {
+	if err := repo.db.WithContext(ctx).Model(&Game{}).
 		Where("id = ?", id).
 		UpdateColumn("popularity", gorm.Expr("GREATEST(popularity + ?, 0)", change)).Error; err != nil {
 		return err
@@ -64,21 +64,21 @@ func (repo *VideoRepo) ChangePopularity(ctx context.Context, id uint, change int
 	return nil
 }
 
-func (repo *VideoRepo) CreateVideoWithOutbox(
+func (repo *GameRepo) CreateGameWithOutbox(
 	ctx context.Context,
-	video *Video,
+	game *Game,
 	eventType string,
 ) (*OutboxMsg, error) {
 	var msg OutboxMsg
 	//.Transaction(func(tx *gorm.DB) error { ... })是 GORM 提供的事务封装方法
 	//返回nil自动commit，返回error自动rollback
 	err := repo.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(video).Error; err != nil {
-			return fmt.Errorf("create video: %w", err)
+		if err := tx.Create(game).Error; err != nil {
+			return fmt.Errorf("create game: %w", err)
 		}
 
 		msg = OutboxMsg{
-			VideoID:   video.ID,
+			GameID:    game.ID,
 			EventType: eventType,
 			Status:    OutboxStatusPending,
 		}
@@ -86,18 +86,18 @@ func (repo *VideoRepo) CreateVideoWithOutbox(
 			return fmt.Errorf("create outbox message: %w", err)
 		}
 
-		tags := ExtractTags(video.Title + " " + video.Description)
+		tags := ExtractTags(game.Title + " " + game.Description)
 		for _, tagName := range tags {
 			var tag Tag
 			if err := tx.Where("name = ?", tagName).
 				FirstOrCreate(&tag, Tag{Name: tagName}).Error; err != nil {
 				return fmt.Errorf("find or create tag %q: %w", tagName, err)
 			}
-			if err := tx.Create(&VideoTag{
-				VideoID: video.ID,
-				TagID:   tag.ID,
+			if err := tx.Create(&GameTag{
+				GameID: game.ID,
+				TagID:  tag.ID,
 			}).Error; err != nil {
-				return fmt.Errorf("create video tag %q: %w", tagName, err)
+				return fmt.Errorf("create game tag %q: %w", tagName, err)
 			}
 		}
 
@@ -110,10 +110,10 @@ func (repo *VideoRepo) CreateVideoWithOutbox(
 	return &msg, nil
 }
 
-func (repo *VideoRepo) CountByAuthor(ctx context.Context, authorID uint) (int64, error) {
+func (repo *GameRepo) CountByAuthor(ctx context.Context, authorID uint) (int64, error) {
 	var count int64
 	if err := repo.db.WithContext(ctx).
-		Model(&Video{}).
+		Model(&Game{}).
 		Where("author_id = ?", authorID).
 		Count(&count).Error; err != nil {
 		return 0, err
@@ -121,10 +121,10 @@ func (repo *VideoRepo) CountByAuthor(ctx context.Context, authorID uint) (int64,
 	return count, nil
 }
 
-func (repo *VideoRepo) TotalLikesByAuthor(ctx context.Context, authorID uint) (int64, error) {
+func (repo *GameRepo) TotalLikesByAuthor(ctx context.Context, authorID uint) (int64, error) {
 	var total int64
 	if err := repo.db.WithContext(ctx).
-		Model(&Video{}).
+		Model(&Game{}).
 		Where("author_id = ?", authorID).
 		Select("COALESCE(SUM(likes_count), 0)").
 		Scan(&total).Error; err != nil {
@@ -133,22 +133,22 @@ func (repo *VideoRepo) TotalLikesByAuthor(ctx context.Context, authorID uint) (i
 	return total, nil
 }
 
-func (repo *VideoRepo) ListRecentByAuthor(ctx context.Context, authorID uint, limit int) ([]Video, error) {
-	videos := make([]Video, 0, limit)
+func (repo *GameRepo) ListRecentByAuthor(ctx context.Context, authorID uint, limit int) ([]Game, error) {
+	games := make([]Game, 0, limit)
 	if err := repo.db.WithContext(ctx).
 		Where("author_id = ?", authorID).
 		Order("create_time DESC, id DESC").
 		Limit(limit).
-		Find(&videos).Error; err != nil {
+		Find(&games).Error; err != nil {
 		return nil, err
 	}
-	return videos, nil
+	return games, nil
 }
 
-func (repo *VideoRepo) ListAuthorIDs(ctx context.Context) ([]uint, error) {
+func (repo *GameRepo) ListAuthorIDs(ctx context.Context) ([]uint, error) {
 	ids := make([]uint, 0)
 	if err := repo.db.WithContext(ctx).
-		Model(&Video{}).
+		Model(&Game{}).
 		Distinct("author_id").
 		Pluck("author_id", &ids).Error; err != nil {
 		return nil, err

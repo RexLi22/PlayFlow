@@ -3,15 +3,15 @@ package main
 import (
 	"context"
 	"errors"
-	"feed-video/internal/config"
-	"feed-video/internal/db"
-	"feed-video/internal/feed"
-	"feed-video/internal/middleware/redis"
-	"feed-video/internal/social"
-	"feed-video/internal/video"
 	"fmt"
 	"log"
 	"os"
+	"playflow/internal/config"
+	"playflow/internal/db"
+	"playflow/internal/feed"
+	"playflow/internal/game"
+	"playflow/internal/middleware/redis"
+	"playflow/internal/social"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -66,10 +66,10 @@ func run() error {
 	}()
 
 	ctx := context.Background()
-	videoRepo := video.NewVideoRepo(database)
+	gameRepo := game.NewGameRepo(database)
 	socialRepo := social.NewSocialRepo(database)
 
-	if err := backfillOutboxes(ctx, videoRepo, cache); err != nil {
+	if err := backfillOutboxes(ctx, gameRepo, cache); err != nil {
 		return err
 	}
 	if err := backfillFollowingSets(ctx, socialRepo, cache); err != nil {
@@ -78,22 +78,22 @@ func run() error {
 	return nil
 }
 
-func backfillOutboxes(ctx context.Context, videoRepo *video.VideoRepo, cache *redis.Client) error {
-	authorIDs, err := videoRepo.ListAuthorIDs(ctx)
+func backfillOutboxes(ctx context.Context, gameRepo *game.GameRepo, cache *redis.Client) error {
+	authorIDs, err := gameRepo.ListAuthorIDs(ctx)
 	if err != nil {
 		return err
 	}
 	log.Printf("backfill outbox: %d authors", len(authorIDs))
 
 	for i, authorID := range authorIDs {
-		videos, err := videoRepo.ListRecentByAuthor(ctx, authorID, feed.OutboxKeepCount)
+		games, err := gameRepo.ListRecentByAuthor(ctx, authorID, feed.OutboxKeepCount)
 		if err != nil {
 			return err
 		}
 
 		outboxKey := feed.OutboxKey(cache, authorID)
-		entries := make([]redis.ZAddEntry, 0, len(videos))
-		for _, v := range videos {
+		entries := make([]redis.ZAddEntry, 0, len(games))
+		for _, v := range games {
 			entries = append(entries, redis.ZAddEntry{
 				Key:    outboxKey,
 				Score:  float64(v.CreateTime.Unix()),

@@ -9,9 +9,9 @@ import (
 
 	amqp "github.com/rabbitmq/amqp091-go"
 
-	"feed-video/internal/middleware/rabbitmq"
-	redis2 "feed-video/internal/middleware/redis"
-	"feed-video/internal/video"
+	"playflow/internal/game"
+	"playflow/internal/middleware/rabbitmq"
+	redis2 "playflow/internal/middleware/redis"
 )
 
 // PopularityWorker 消费热度事件，更新 Redis 分钟窗口 ZSET 并失效实体缓存。
@@ -90,10 +90,10 @@ func (w *PopularityWorker) process(ctx context.Context, body []byte) error {
 		// 解析事件失败，直接丢弃
 		return nil
 	}
-	if event.VideoID == 0 || event.Change == 0 {
+	if event.GameID == 0 || event.Change == 0 {
 		return nil
 	}
 
-	video.UpdatePopularityCache(ctx, w.cache, event.VideoID, event.Change)
+	game.UpdatePopularityCache(ctx, w.cache, event.GameID, event.Change)
 	return nil
 }

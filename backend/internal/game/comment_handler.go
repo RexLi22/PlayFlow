@@ -1,10 +1,10 @@
-package video
+package game
 
 import (
 	"errors"
-	"feed-video/internal/account"
 	"log"
 	"net/http"
+	"playflow/internal/account"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -29,8 +29,8 @@ func (h *CommentHandler) PublishComment(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "content is required"})
 		return
 	}
-	if req.VideoID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "video_id is required"})
+	if req.GameID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "game_id is required"})
 		return
 	}
 	accountID := c.GetUint("accountID")
@@ -50,7 +50,7 @@ func (h *CommentHandler) PublishComment(c *gin.Context) {
 	}
 	comment := &Comment{
 		Username: user.Username,
-		VideoID:  req.VideoID,
+		GameID:   req.GameID,
 		AuthorID: accountID,
 		Content:  req.Content,
 	}
@@ -68,12 +68,12 @@ func (h *CommentHandler) GetAllComments(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
 		return
 	}
-	if req.VideoID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "video_id is required"})
+	if req.GameID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "game_id is required"})
 		return
 	}
 
-	comments, err := h.service.GetAll(c.Request.Context(), req.VideoID)
+	comments, err := h.service.GetAll(c.Request.Context(), req.GameID)
 	if err != nil {
 		h.writeCommentError(c, err, "list comments")
 		return
@@ -114,8 +114,8 @@ func (h *CommentHandler) writeCommentError(c *gin.Context, err error, action str
 	switch {
 	case errors.Is(err, ErrInvalidComment):
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-	case errors.Is(err, ErrVideoNotFound):
-		c.JSON(http.StatusNotFound, gin.H{"error": ErrVideoNotFound.Error()})
+	case errors.Is(err, ErrGameNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": ErrGameNotFound.Error()})
 	case errors.Is(err, ErrCommentNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": ErrCommentNotFound.Error()})
 	case errors.Is(err, ErrCommentUnauthorized):

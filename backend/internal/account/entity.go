@@ -77,8 +77,8 @@ type GetProfileRequest struct {
 
 type GetProfileResponse struct {
 	Account       FindByIDResponse `json:"account"`
-	VideoCount    int64            `json:"video_count"`
+	GameCount     int64            `json:"game_count"`
 	TotalLikes    int64            `json:"total_likes"`
 	FollowerCount int64            `json:"follower_count"`
-	VloggerCount  int64            `json:"vlogger_count"`
+	CreatorCount  int64            `json:"creator_count"`
 }

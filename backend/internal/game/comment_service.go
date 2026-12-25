@@ -1,12 +1,12 @@
-package video
+package game
 
 import (
 	"context"
 	"errors"
-	"feed-video/internal/middleware/rabbitmq"
-	redis2 "feed-video/internal/middleware/redis"
 	"fmt"
 	"log"
+	"playflow/internal/middleware/rabbitmq"
+	redis2 "playflow/internal/middleware/redis"
 	"regexp"
 	"strings"
 
@@ -21,14 +21,14 @@ var (
 
 type CommentService struct {
 	repo         *CommentRepo
-	videoRepo    *VideoRepo
+	gameRepo     *GameRepo
 	cache        *redis2.Client
 	commentMQ    *rabbitmq.CommentMQ
 	popularityMQ *rabbitmq.PopularityMQ
 }
 
-func NewCommentService(repo *CommentRepo, videoRepo *VideoRepo, cache *redis2.Client, commentMQ *rabbitmq.CommentMQ, popularityMQ *rabbitmq.PopularityMQ) *CommentService {
-	return &CommentService{repo: repo, videoRepo: videoRepo, cache: cache, commentMQ: commentMQ, popularityMQ: popularityMQ}
+func NewCommentService(repo *CommentRepo, gameRepo *GameRepo, cache *redis2.Client, commentMQ *rabbitmq.CommentMQ, popularityMQ *rabbitmq.PopularityMQ) *CommentService {
+	return &CommentService{repo: repo, gameRepo: gameRepo, cache: cache, commentMQ: commentMQ, popularityMQ: popularityMQ}
 }
 
 // Publish 优先把评论投递给 CommentMQ；投递失败才当场写 MySQL。
@@ -39,29 +39,29 @@ func (s *CommentService) Publish(ctx context.Context, comment *Comment) error {
 
 	comment.Username = strings.TrimSpace(comment.Username)
 	comment.Content = strings.TrimSpace(comment.Content)
-	if comment.VideoID == 0 || comment.AuthorID == 0 {
-		return fmt.Errorf("%w: video_id and author_id are required", ErrInvalidComment)
+	if comment.GameID == 0 || comment.AuthorID == 0 {
+		return fmt.Errorf("%w: game_id and author_id are required", ErrInvalidComment)
 	}
 	if comment.Content == "" {
 		return fmt.Errorf("%w: content is required", ErrInvalidComment)
 	}
 
-	exists, err := s.videoRepo.IsExist(ctx, comment.VideoID)
+	exists, err := s.gameRepo.IsExist(ctx, comment.GameID)
 	if err != nil {
-		return fmt.Errorf("check video %d: %w", comment.VideoID, err)
+		return fmt.Errorf("check game %d: %w", comment.GameID, err)
 	}
 	if !exists {
-		return ErrVideoNotFound
+		return ErrGameNotFound
 	}
 
 	mysqlEnqueued := false
 	if s.commentMQ != nil &&
-		s.commentMQ.Publish(ctx, comment.Username, comment.VideoID, comment.AuthorID, comment.Content) == nil {
+		s.commentMQ.Publish(ctx, comment.Username, comment.GameID, comment.AuthorID, comment.Content) == nil {
 		mysqlEnqueued = true
 	}
 
 	redisEnqueued := false
-	if s.popularityMQ != nil && s.popularityMQ.Update(ctx, comment.VideoID, 1) == nil {
+	if s.popularityMQ != nil && s.popularityMQ.Update(ctx, comment.GameID, 1) == nil {
 		redisEnqueued = true
 	}
 
@@ -69,19 +69,19 @@ func (s *CommentService) Publish(ctx context.Context, comment *Comment) error {
 		s.notifyMentions(ctx, comment)
 		return nil
 	}
-	// 评论入队失败：当场同步写 MySQL（事务内再查一次视频）
+	// 评论入队失败：当场同步写 MySQL（事务内再查一次游戏）
 	if !mysqlEnqueued {
 		if err := s.repo.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := tx.Select("id").First(&Video{}, comment.VideoID).Error; err != nil {
+			if err := tx.Select("id").First(&Game{}, comment.GameID).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrVideoNotFound
+					return ErrGameNotFound
 				}
 				return err
 			}
 			if err := tx.Create(comment).Error; err != nil {
 				return fmt.Errorf("create comment: %w", err)
 			}
-			return tx.Model(&Video{}).Where("id = ?", comment.VideoID).
+			return tx.Model(&Game{}).Where("id = ?", comment.GameID).
 				UpdateColumn("popularity", gorm.Expr("popularity + 1")).Error
 		}); err != nil {
 			return err
@@ -89,26 +89,26 @@ func (s *CommentService) Publish(ctx context.Context, comment *Comment) error {
 	}
 
 	if !redisEnqueued {
-		UpdatePopularityCache(ctx, s.cache, comment.VideoID, 1)
+		UpdatePopularityCache(ctx, s.cache, comment.GameID, 1)
 	}
 	s.notifyMentions(ctx, comment)
 	return nil
 }
 
-func (s *CommentService) GetAll(ctx context.Context, videoID uint) ([]Comment, error) {
-	if videoID == 0 {
-		return nil, fmt.Errorf("%w: video_id is required", ErrInvalidComment)
+func (s *CommentService) GetAll(ctx context.Context, gameID uint) ([]Comment, error) {
+	if gameID == 0 {
+		return nil, fmt.Errorf("%w: game_id is required", ErrInvalidComment)
 	}
 
-	exists, err := s.videoRepo.IsExist(ctx, videoID)
+	exists, err := s.gameRepo.IsExist(ctx, gameID)
 	if err != nil {
-		return nil, fmt.Errorf("check video %d: %w", videoID, err)
+		return nil, fmt.Errorf("check game %d: %w", gameID, err)
 	}
 	if !exists {
-		return nil, ErrVideoNotFound
+		return nil, ErrGameNotFound
 	}
 
-	return s.repo.GetAllComments(ctx, videoID)
+	return s.repo.GetAllComments(ctx, gameID)
 }
 
 func (s *CommentService) Delete(ctx context.Context, commentID uint, accountID uint) error {
@@ -159,7 +159,7 @@ func (s *CommentService) notifyMentions(ctx context.Context, comment *Comment) {
 			RecipientID: recipientID,
 			SenderID:    comment.AuthorID,
 			Type:        "mention",
-			TargetID:    comment.VideoID,
+			TargetID:    comment.GameID,
 			Content:     comment.Username + " 在评论中提到了你",
 		}
 		if err := s.repo.db.WithContext(ctx).Create(notification).Error; err != nil {

@@ -25,7 +25,7 @@ type LikeEvent struct {
 	EventID    string    `json:"event_id"`
 	Action     string    `json:"action"`
 	UserID     uint      `json:"user_id"`
-	VideoID    uint      `json:"video_id"`
+	GameID     uint      `json:"game_id"`
 	OccurredAt time.Time `json:"occurred_at"`
 }
 
@@ -51,20 +51,20 @@ func NewLikeMQ(base *Client) (*LikeMQ, error) {
 	return &LikeMQ{ch: ch}, nil
 }
 
-func (l *LikeMQ) Like(ctx context.Context, userID, videoID uint) error {
-	return l.publish(ctx, "like", likeLikeRK, userID, videoID)
+func (l *LikeMQ) Like(ctx context.Context, userID, gameID uint) error {
+	return l.publish(ctx, "like", likeLikeRK, userID, gameID)
 }
 
-func (l *LikeMQ) Unlike(ctx context.Context, userID, videoID uint) error {
-	return l.publish(ctx, "unlike", likeUnlikeRK, userID, videoID)
+func (l *LikeMQ) Unlike(ctx context.Context, userID, gameID uint) error {
+	return l.publish(ctx, "unlike", likeUnlikeRK, userID, gameID)
 }
 
-func (l *LikeMQ) publish(ctx context.Context, action, routingKey string, userID, videoID uint) error {
+func (l *LikeMQ) publish(ctx context.Context, action, routingKey string, userID, gameID uint) error {
 	if l == nil || l.ch == nil {
 		return errors.New("like mq is not initialized")
 	}
-	if userID == 0 || videoID == 0 {
-		return errors.New("userID and videoID are required")
+	if userID == 0 || gameID == 0 {
+		return errors.New("userID and gameID are required")
 	}
 
 	eventID, err := newEventID(16)
@@ -76,7 +76,7 @@ func (l *LikeMQ) publish(ctx context.Context, action, routingKey string, userID,
 		EventID:    eventID,
 		Action:     action,
 		UserID:     userID,
-		VideoID:    videoID,
+		GameID:     gameID,
 		OccurredAt: time.Now(),
 	})
 }

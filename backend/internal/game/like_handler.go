@@ -1,4 +1,4 @@
-package video
+package game
 
 import (
 	"errors"
@@ -30,8 +30,8 @@ func (lh *LikeHandler) handleAction(c *gin.Context, like bool) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
 		return
 	}
-	if req.VideoID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "video_id is required"})
+	if req.GameID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "game_id is required"})
 		return
 	}
 
@@ -48,19 +48,19 @@ func (lh *LikeHandler) handleAction(c *gin.Context, like bool) {
 	action := "unlike"
 	if like {
 		action = "like"
-		resp, err = lh.service.Like(c.Request.Context(), accountID, req.VideoID)
+		resp, err = lh.service.Like(c.Request.Context(), accountID, req.GameID)
 	} else {
-		resp, err = lh.service.Unlike(c.Request.Context(), accountID, req.VideoID)
+		resp, err = lh.service.Unlike(c.Request.Context(), accountID, req.GameID)
 	}
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrInvalidVideo):
+		case errors.Is(err, ErrInvalidGame):
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		case errors.Is(err, ErrVideoNotFound):
-			c.JSON(http.StatusNotFound, gin.H{"error": "video not found"})
+		case errors.Is(err, ErrGameNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "game not found"})
 		default:
-			log.Printf("%s video failed: %v", action, err)
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to " + action + " video"})
+			log.Printf("%s game failed: %v", action, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to " + action + " game"})
 		}
 		return
 	}
@@ -74,8 +74,8 @@ func (lh *LikeHandler) IsLiked(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
 		return
 	}
-	if req.VideoID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "video_id is required"})
+	if req.GameID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "game_id is required"})
 		return
 	}
 
@@ -85,9 +85,9 @@ func (lh *LikeHandler) IsLiked(c *gin.Context) {
 		return
 	}
 
-	liked, err := lh.service.IsLiked(c.Request.Context(), accountID, req.VideoID)
+	liked, err := lh.service.IsLiked(c.Request.Context(), accountID, req.GameID)
 	if err != nil {
-		if errors.Is(err, ErrInvalidVideo) {
+		if errors.Is(err, ErrInvalidGame) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
@@ -96,24 +96,24 @@ func (lh *LikeHandler) IsLiked(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"video_id": req.VideoID, "is_liked": liked})
+	c.JSON(http.StatusOK, gin.H{"game_id": req.GameID, "is_liked": liked})
 }
 
-func (lh *LikeHandler) ListMyLikedVideos(c *gin.Context) {
+func (lh *LikeHandler) ListMyLikedGames(c *gin.Context) {
 	accountID := c.GetUint("accountID")
 	if accountID == 0 {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing authenticated identity"})
 		return
 	}
 
-	videos, err := lh.service.ListLikedVideos(c.Request.Context(), accountID)
+	games, err := lh.service.ListLikedGames(c.Request.Context(), accountID)
 	if err != nil {
-		log.Printf("list liked videos failed: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list liked videos"})
+		log.Printf("list liked games failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list liked games"})
 		return
 	}
-	if videos == nil {
-		videos = []Video{}
+	if games == nil {
+		games = []Game{}
 	}
-	c.JSON(http.StatusOK, videos)
+	c.JSON(http.StatusOK, games)
 }

@@ -3,10 +3,10 @@ package social
 import (
 	"context"
 	"errors"
-	"feed-video/internal/account"
-	"feed-video/internal/middleware/rabbitmq"
-	redis2 "feed-video/internal/middleware/redis"
 	"log"
+	"playflow/internal/account"
+	"playflow/internal/middleware/rabbitmq"
+	redis2 "playflow/internal/middleware/redis"
 
 	"gorm.io/gorm"
 )
@@ -15,7 +15,7 @@ var (
 	ErrFollowSelf      = errors.New("can not follow self")
 	ErrAlreadyFollow   = errors.New("already followed")
 	ErrNotFollowed     = errors.New("not followed")
-	ErrVloggerNotFound = errors.New("vlogger not found")
+	ErrCreatorNotFound = errors.New("creator not found")
 )
 
 type SocialService struct {
@@ -38,13 +38,13 @@ func (s *SocialService) Follow(ctx context.Context, social *Social) error {
 	if _, err := s.accountRepo.FindByID(ctx, social.FollowerID); err != nil {
 		return err
 	}
-	if _, err := s.accountRepo.FindByID(ctx, social.VloggerID); err != nil {
+	if _, err := s.accountRepo.FindByID(ctx, social.CreatorID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrVloggerNotFound
+			return ErrCreatorNotFound
 		}
 		return err
 	}
-	if social.FollowerID == social.VloggerID {
+	if social.FollowerID == social.CreatorID {
 		return ErrFollowSelf
 	}
 	isFollowed, err := s.repo.IsFollowed(ctx, social)
@@ -59,9 +59,9 @@ func (s *SocialService) Follow(ctx context.Context, social *Social) error {
 		return err
 	}
 	s.invalidateFollowingFeedCache(context.Background(), social.FollowerID)
-	s.addFollowingCache(context.Background(), social.FollowerID, social.VloggerID)
+	s.addFollowingCache(context.Background(), social.FollowerID, social.CreatorID)
 	if s.socialMQ != nil {
-		if err := s.socialMQ.Follow(ctx, social.FollowerID, social.VloggerID); err != nil {
+		if err := s.socialMQ.Follow(ctx, social.FollowerID, social.CreatorID); err != nil {
 			log.Printf("social MQ Follow 发布失败: %v", err)
 		}
 	}
@@ -72,9 +72,9 @@ func (s *SocialService) Unfollow(ctx context.Context, social *Social) error {
 	if _, err := s.accountRepo.FindByID(ctx, social.FollowerID); err != nil {
 		return err
 	}
-	if _, err := s.accountRepo.FindByID(ctx, social.VloggerID); err != nil {
+	if _, err := s.accountRepo.FindByID(ctx, social.CreatorID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrVloggerNotFound
+			return ErrCreatorNotFound
 		}
 		return err
 	}
@@ -91,9 +91,9 @@ func (s *SocialService) Unfollow(ctx context.Context, social *Social) error {
 		return err
 	}
 	s.invalidateFollowingFeedCache(context.Background(), social.FollowerID)
-	s.removeFollowingCache(context.Background(), social.FollowerID, social.VloggerID)
+	s.removeFollowingCache(context.Background(), social.FollowerID, social.CreatorID)
 	if s.socialMQ != nil {
-		if err := s.socialMQ.UnFollow(ctx, social.FollowerID, social.VloggerID); err != nil {
+		if err := s.socialMQ.UnFollow(ctx, social.FollowerID, social.CreatorID); err != nil {
 			log.Printf("social MQ UnFollow 发布失败: %v", err)
 		}
 	}
@@ -111,7 +111,7 @@ func (s *SocialService) invalidateFollowingFeedCache(ctx context.Context, accoun
 	}
 }
 
-func (s *SocialService) addFollowingCache(ctx context.Context, followerID, vloggerID uint) {
+func (s *SocialService) addFollowingCache(ctx context.Context, followerID, creatorID uint) {
 	if s.cache == nil {
 		return
 	}
@@ -137,38 +137,38 @@ func (s *SocialService) addFollowingCache(ctx context.Context, followerID, vlogg
 		return
 	}
 
-	if err := s.cache.SAdd(ctx, key, vloggerID); err != nil {
-		log.Printf("add following cache failed: follower=%d vlogger=%d err=%v", followerID, vloggerID, err)
+	if err := s.cache.SAdd(ctx, key, creatorID); err != nil {
+		log.Printf("add following cache failed: follower=%d creator=%d err=%v", followerID, creatorID, err)
 	}
 }
 
-func (s *SocialService) removeFollowingCache(ctx context.Context, followerID, vloggerID uint) {
+func (s *SocialService) removeFollowingCache(ctx context.Context, followerID, creatorID uint) {
 	if s.cache == nil {
 		return
 	}
-	if err := s.cache.SRem(ctx, FollowingKey(s.cache, followerID), vloggerID); err != nil {
-		log.Printf("remove following cache failed: follower=%d vlogger=%d err=%v", followerID, vloggerID, err)
+	if err := s.cache.SRem(ctx, FollowingKey(s.cache, followerID), creatorID); err != nil {
+		log.Printf("remove following cache failed: follower=%d creator=%d err=%v", followerID, creatorID, err)
 	}
 }
 
-func (s *SocialService) GetAllFollowers(ctx context.Context, vloggerID uint) ([]*account.Account, error) {
-	if _, err := s.accountRepo.FindByID(ctx, vloggerID); err != nil {
+func (s *SocialService) GetAllFollowers(ctx context.Context, creatorID uint) ([]*account.Account, error) {
+	if _, err := s.accountRepo.FindByID(ctx, creatorID); err != nil {
 		return nil, err
 	}
-	return s.repo.GetAllFollowers(ctx, vloggerID)
+	return s.repo.GetAllFollowers(ctx, creatorID)
 }
 
-func (s *SocialService) GetAllVloggers(ctx context.Context, followerID uint) ([]*account.Account, error) {
+func (s *SocialService) GetAllCreators(ctx context.Context, followerID uint) ([]*account.Account, error) {
 	if _, err := s.accountRepo.FindByID(ctx, followerID); err != nil {
 		return nil, err
 	}
-	return s.repo.GetAllVloggers(ctx, followerID)
+	return s.repo.GetAllCreators(ctx, followerID)
 }
 
-func (s *SocialService) CountFollowers(ctx context.Context, vloggerID uint) (int64, error) {
-	return s.repo.CountFollowers(ctx, vloggerID)
+func (s *SocialService) CountFollowers(ctx context.Context, creatorID uint) (int64, error) {
+	return s.repo.CountFollowers(ctx, creatorID)
 }
 
-func (s *SocialService) CountVloggers(ctx context.Context, followerID uint) (int64, error) {
-	return s.repo.CountVloggers(ctx, followerID)
+func (s *SocialService) CountCreators(ctx context.Context, followerID uint) (int64, error) {
+	return s.repo.CountCreators(ctx, followerID)
 }

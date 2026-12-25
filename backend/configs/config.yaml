@@ -6,7 +6,7 @@ database:
   port: 3307
   user: feed_app
   password: feed_dev_password
-  dbname: feed_video
+  dbname: playflow
 
 redis:
   enabled: true

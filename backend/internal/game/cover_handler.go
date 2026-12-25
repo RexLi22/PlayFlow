@@ -1,4 +1,4 @@
-package video
+package game
 
 import (
 	"errors"
@@ -21,7 +21,7 @@ const (
 	maxCoverBodySize int64 = MaxCoverSize + (1 << 20)
 )
 
-func (vh *VideoHandler) ReadCoverFile(
+func (gh *GameHandler) ReadCoverFile(
 	c *gin.Context,
 ) (*multipart.FileHeader, bool) {
 	if c.Request.ContentLength > maxCoverBodySize {
@@ -81,7 +81,7 @@ func (vh *VideoHandler) ReadCoverFile(
 	return file, true
 }
 
-func (vh *VideoHandler) UploadCover(c *gin.Context) {
+func (gh *GameHandler) UploadCover(c *gin.Context) {
 	accountID := c.GetUint("accountID")
 	if accountID == 0 {
 		c.JSON(http.StatusUnauthorized, gin.H{
@@ -98,7 +98,7 @@ func (vh *VideoHandler) UploadCover(c *gin.Context) {
 		}
 	}()
 
-	file, ok := vh.ReadCoverFile(c)
+	file, ok := gh.ReadCoverFile(c)
 	if !ok {
 		return
 	}
@@ -134,7 +134,7 @@ func (vh *VideoHandler) UploadCover(c *gin.Context) {
 	filename := randomName + ext
 	diskPath := filepath.Join(diskDir, filename)
 
-	if err := vh.SaveUploadedFile(file, diskPath); err != nil {
+	if err := gh.SaveUploadedFile(file, diskPath); err != nil {
 		log.Printf("save uploaded cover: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "failed to save cover",

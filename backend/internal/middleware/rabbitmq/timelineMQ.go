@@ -9,16 +9,16 @@ import (
 )
 
 const (
-	timelineExchange   = "video.timeline.events"
-	timelineQueue      = "video.timeline.update.queue"
-	timelineBindingKey = "video.timeline.*"
-	timelinePublishRK  = "video.timeline.publish"
+	timelineExchange   = "game.timeline.events"
+	timelineQueue      = "game.timeline.update.queue"
+	timelineBindingKey = "game.timeline.*"
+	timelinePublishRK  = "game.timeline.publish"
 )
 
-// TimelineEvent 是"视频已发布"事件的消息体。
+// TimelineEvent 是"游戏已发布"事件的消息体。
 type TimelineEvent struct {
 	EventID    string    `json:"event_id"`
-	VideoID    uint      `json:"video_id"`
+	GameID     uint      `json:"game_id"`
 	CreateTime int64     `json:"create_time"` // 毫秒，作为 ZSET 的 score
 	OccurredAt time.Time `json:"occurred_at"`
 }
@@ -46,16 +46,16 @@ func NewTimelineMQ(base *Client) (*TimelineMQ, error) {
 	return &TimelineMQ{ch: ch}, nil
 }
 
-func (t *TimelineMQ) PublishVideo(
+func (t *TimelineMQ) PublishGame(
 	ctx context.Context,
-	videoID uint,
+	gameID uint,
 	createTime time.Time,
 ) error {
 	if t == nil || t.ch == nil {
 		return errors.New("timeline mq is not initialized")
 	}
-	if videoID == 0 {
-		return errors.New("videoID is required")
+	if gameID == 0 {
+		return errors.New("gameID is required")
 	}
 
 	eventID, err := newEventID(16)
@@ -65,7 +65,7 @@ func (t *TimelineMQ) PublishVideo(
 
 	return PublishJSON(ctx, t.ch, timelineExchange, timelinePublishRK, TimelineEvent{
 		EventID:    eventID,
-		VideoID:    videoID,
+		GameID:     gameID,
 		CreateTime: createTime.UnixMilli(),
 		OccurredAt: time.Now(),
 	})

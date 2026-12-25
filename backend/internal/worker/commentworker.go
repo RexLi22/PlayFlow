@@ -10,29 +10,29 @@ import (
 
 	amqp "github.com/rabbitmq/amqp091-go"
 
-	"feed-video/internal/middleware/rabbitmq"
-	"feed-video/internal/video"
+	"playflow/internal/game"
+	"playflow/internal/middleware/rabbitmq"
 )
 
-// CommentWorker 消费评论发表/删除事件，把评论落到 MySQL 并给视频热度 +1。
+// CommentWorker 消费评论发表/删除事件，把评论落到 MySQL 并给游戏热度 +1。
 type CommentWorker struct {
 	ch       *amqp.Channel
-	comments *video.CommentRepo
-	videos   *video.VideoRepo
+	comments *game.CommentRepo
+	games    *game.GameRepo
 	queue    string
 }
 
 func NewCommentWorker(
 	ch *amqp.Channel,
-	comments *video.CommentRepo,
-	videos *video.VideoRepo,
+	comments *game.CommentRepo,
+	games *game.GameRepo,
 	queue string,
 ) *CommentWorker {
-	return &CommentWorker{ch: ch, comments: comments, videos: videos, queue: queue}
+	return &CommentWorker{ch: ch, comments: comments, games: games, queue: queue}
 }
 
 func (w *CommentWorker) Run(ctx context.Context) error {
-	if w == nil || w.ch == nil || w.comments == nil || w.videos == nil {
+	if w == nil || w.ch == nil || w.comments == nil || w.games == nil {
 		return errors.New("comment worker is not initialized")
 	}
 	if w.queue == "" {
@@ -109,11 +109,11 @@ func (w *CommentWorker) process(ctx context.Context, body []byte) error {
 }
 
 func (w *CommentWorker) applyPublish(ctx context.Context, event *rabbitmq.CommentEvent) error {
-	if event.VideoID == 0 || event.AuthorID == 0 || strings.TrimSpace(event.Content) == "" {
+	if event.GameID == 0 || event.AuthorID == 0 || strings.TrimSpace(event.Content) == "" {
 		return nil
 	}
 
-	exists, err := w.videos.IsExist(ctx, event.VideoID)
+	exists, err := w.games.IsExist(ctx, event.GameID)
 	if err != nil {
 		return err
 	}
@@ -121,16 +121,16 @@ func (w *CommentWorker) applyPublish(ctx context.Context, event *rabbitmq.Commen
 		return nil
 	}
 
-	comment := &video.Comment{
+	comment := &game.Comment{
 		Username: strings.TrimSpace(event.Username),
-		VideoID:  event.VideoID,
+		GameID:   event.GameID,
 		AuthorID: event.AuthorID,
 		Content:  strings.TrimSpace(event.Content),
 	}
 	if err := w.comments.CreateComment(ctx, comment); err != nil {
 		return err
 	}
-	return w.videos.ChangePopularity(ctx, event.VideoID, 1)
+	return w.games.ChangePopularity(ctx, event.GameID, 1)
 }
 
 func (w *CommentWorker) applyDelete(ctx context.Context, event *rabbitmq.CommentEvent) error {

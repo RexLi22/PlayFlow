@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"feed-video/internal/feed"
-	"feed-video/internal/middleware/rabbitmq"
-	redis2 "feed-video/internal/middleware/redis"
-	"feed-video/internal/social"
-	"feed-video/internal/video"
 	"log"
+	"playflow/internal/feed"
+	"playflow/internal/game"
+	"playflow/internal/middleware/rabbitmq"
+	redis2 "playflow/internal/middleware/redis"
+	"playflow/internal/social"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -20,7 +20,7 @@ const fanoutBatchSize = 500
 type FanoutWorker struct {
 	ch         *amqp.Channel
 	cache      *redis2.Client
-	videoRepo  *video.VideoRepo
+	gameRepo   *game.GameRepo
 	socialRepo *social.SocialRepo
 	queue      string
 	threshold  int64
@@ -29,7 +29,7 @@ type FanoutWorker struct {
 func NewFanoutWorker(
 	ch *amqp.Channel,
 	cache *redis2.Client,
-	videoRepo *video.VideoRepo,
+	gameRepo *game.GameRepo,
 	socialRepo *social.SocialRepo,
 	queue string,
 	threshold int64,
@@ -37,7 +37,7 @@ func NewFanoutWorker(
 	return &FanoutWorker{
 		ch:         ch,
 		cache:      cache,
-		videoRepo:  videoRepo,
+		gameRepo:   gameRepo,
 		socialRepo: socialRepo,
 		queue:      queue,
 		threshold:  threshold,
@@ -46,7 +46,7 @@ func NewFanoutWorker(
 
 func (w *FanoutWorker) Run(ctx context.Context) error {
 	if w == nil || w.ch == nil || w.cache == nil ||
-		w.videoRepo == nil || w.socialRepo == nil {
+		w.gameRepo == nil || w.socialRepo == nil {
 		return errors.New("fanout worker is not initialized")
 	}
 	if w.queue == "" {
@@ -111,13 +111,13 @@ func (w *FanoutWorker) process(ctx context.Context, body []byte) error {
 	if err := json.Unmarshal(body, &event); err != nil {
 		return nil // 毒消息直接丢弃
 	}
-	if event.VideoID == 0 {
+	if event.GameID == 0 {
 		return nil
 	}
 
-	v, err := w.videoRepo.GetVideoByID(ctx, event.VideoID)
+	v, err := w.gameRepo.GetGameByID(ctx, event.GameID)
 	if err != nil {
-		if errors.Is(err, video.ErrVideoNotFound) {
+		if errors.Is(err, game.ErrGameNotFound) {
 			return nil
 		}
 		return err
@@ -126,7 +126,7 @@ func (w *FanoutWorker) process(ctx context.Context, body []byte) error {
 	score := float64(v.CreateTime.Unix()) // 关注流用秒级
 	member := feed.ZSetMember(v.ID)
 
-	// 1) 所有作者的视频都进自己的发件箱（大V的读侧靠它拉取）
+	// 1) 所有作者的游戏都进自己的发件箱（大V的读侧靠它拉取）
 	if err := w.cache.ZAddMany(ctx, []redis2.ZAddEntry{{
 		Key:    feed.OutboxKey(w.cache, v.AuthorID),
 		Score:  score,

@@ -1,12 +1,12 @@
 package db
 
 import (
-	"feed-video/internal/account"
-	"feed-video/internal/config"
-	"feed-video/internal/message"
-	"feed-video/internal/social"
-	"feed-video/internal/video"
 	"fmt"
+	"playflow/internal/account"
+	"playflow/internal/config"
+	"playflow/internal/game"
+	"playflow/internal/message"
+	"playflow/internal/social"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -34,7 +34,7 @@ func CloseDB(db *gorm.DB) error {
 }
 
 func AutoMigrate(db *gorm.DB) error {
-	return db.AutoMigrate(&account.Account{}, &video.Video{}, &video.OutboxMsg{},
-		&video.Like{}, &video.Comment{}, &video.Notification{}, &social.Social{},
-		&video.VideoTag{}, &video.Tag{}, &message.Message{})
+	return db.AutoMigrate(&account.Account{}, &game.Game{}, &game.OutboxMsg{},
+		&game.Like{}, &game.Comment{}, &game.Notification{}, &social.Social{},
+		&game.GameTag{}, &game.Tag{}, &message.Message{})
 }

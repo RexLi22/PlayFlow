@@ -3,11 +3,11 @@ package worker
 import (
 	"encoding/json"
 	"errors"
-	"feed-video/internal/auth"
-	"feed-video/internal/video"
 	"fmt"
 	"io"
 	"net/http"
+	"playflow/internal/auth"
+	"playflow/internal/game"
 	"sync"
 	"time"
 
@@ -17,15 +17,15 @@ import (
 
 type SSEHub struct {
 	mu      sync.RWMutex //读写互斥锁，允许多个读操作同时进行，写操作必须独占
-	clients map[uint][]chan *video.Notification
+	clients map[uint][]chan *game.Notification
 	db      *gorm.DB
 }
 
 func NewSSEHub(db *gorm.DB) *SSEHub {
-	return &SSEHub{clients: make(map[uint][]chan *video.Notification), db: db}
+	return &SSEHub{clients: make(map[uint][]chan *game.Notification), db: db}
 }
 
-func (h *SSEHub) Push(userID uint, n *video.Notification) {
+func (h *SSEHub) Push(userID uint, n *game.Notification) {
 	h.mu.RLock() //读锁
 	defer h.mu.RUnlock()
 
@@ -41,15 +41,15 @@ func (h *SSEHub) Push(userID uint, n *video.Notification) {
 	}
 }
 
-func (h *SSEHub) Subscribe(userID uint) chan *video.Notification {
-	ch := make(chan *video.Notification, 20)
+func (h *SSEHub) Subscribe(userID uint) chan *game.Notification {
+	ch := make(chan *game.Notification, 20)
 	h.mu.Lock()
 	h.clients[userID] = append(h.clients[userID], ch)
 	h.mu.Unlock()
 	return ch
 }
 
-func (h *SSEHub) Unsubscribe(userID uint, ch chan *video.Notification) {
+func (h *SSEHub) Unsubscribe(userID uint, ch chan *game.Notification) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -148,7 +148,7 @@ func (h *SSEHub) ListHandler(c *gin.Context) {
 		return
 	}
 
-	var notifications []*video.Notification
+	var notifications []*game.Notification
 	if err := h.db.WithContext(c.Request.Context()).
 		Where("recipient_id = ?", userID).
 		Order("created_at desc").
@@ -159,7 +159,7 @@ func (h *SSEHub) ListHandler(c *gin.Context) {
 	}
 
 	if len(notifications) == 0 {
-		notifications = []*video.Notification{}
+		notifications = []*game.Notification{}
 	}
 
 	c.JSON(200, gin.H{"notifications": notifications})
@@ -182,11 +182,11 @@ func (h *SSEHub) MarkReadHandler(c *gin.Context) {
 
 	var err error
 	if req.ID != nil {
-		err = h.db.WithContext(c.Request.Context()).Model(&video.Notification{}).
+		err = h.db.WithContext(c.Request.Context()).Model(&game.Notification{}).
 			Where("id = ? AND recipient_id = ?", *req.ID, userID).
 			Update("is_read", true).Error
 	} else {
-		err = h.db.WithContext(c.Request.Context()).Model(&video.Notification{}).
+		err = h.db.WithContext(c.Request.Context()).Model(&game.Notification{}).
 			Where("recipient_id = ?", userID).
 			Update("is_read", true).Error
 	}
@@ -205,7 +205,7 @@ func (h *SSEHub) UnreadCountHandler(c *gin.Context) {
 	}
 
 	var count int64
-	if err := h.db.WithContext(c.Request.Context()).Model(&video.Notification{}).
+	if err := h.db.WithContext(c.Request.Context()).Model(&game.Notification{}).
 		Where("recipient_id = ? AND is_read = ?", userID, false).
 		Count(&count).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

@@ -1,4 +1,4 @@
-package video
+package game
 
 import "regexp"
 
@@ -7,10 +7,10 @@ type Tag struct {
 	Name string `gorm:"uniqueIndex;type:varchar(100);not null" json:"name"`
 }
 
-type VideoTag struct {
-	ID      uint `gorm:"primaryKey"`
-	VideoID uint `gorm:"index;not null"`
-	TagID   uint `gorm:"index;not null"`
+type GameTag struct {
+	ID     uint `gorm:"primaryKey"`
+	GameID uint `gorm:"index;not null"`
+	TagID  uint `gorm:"index;not null"`
 }
 
 var tagRegex = regexp.MustCompile(`#([\p{L}\p{N}_]+)`)

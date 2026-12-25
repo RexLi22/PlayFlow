@@ -224,10 +224,10 @@ func (fh *FeedHandler) ListByTag(c *gin.Context) {
 
 	items, err := fh.service.ListByTag(c.Request.Context(), req.TagName, limit, viewerAccountID)
 	if err != nil {
-		log.Printf("list videos by tag failed: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list videos by tag"})
+		log.Printf("list games by tag failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list games by tag"})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"video_list": items})
+	c.JSON(http.StatusOK, gin.H{"game_list": items})
 }

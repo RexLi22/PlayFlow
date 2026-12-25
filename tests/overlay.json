@@ -1,0 +1,6 @@
+{
+  "Replace": {
+    "internal/feed/feed_service_test.go": "../tests/feed/feed_service_test.go",
+    "internal/game/game_handler_test.go": "../tests/game/game_handler_test.go"
+  }
+}

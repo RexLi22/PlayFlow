@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"feed-video/internal/account"
-	"feed-video/internal/middleware/rabbitmq"
-	"feed-video/internal/video"
 	"log"
+	"playflow/internal/account"
+	"playflow/internal/game"
+	"playflow/internal/middleware/rabbitmq"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -16,7 +16,7 @@ import (
 
 // NotificationHub 是通知落库后的推送出口；11.1 不接 SSE，传 nil。
 type NotificationHub interface {
-	Push(userID uint, n *video.Notification)
+	Push(userID uint, n *game.Notification)
 }
 
 type NotificationWorker struct {
@@ -37,7 +37,7 @@ func (w *NotificationWorker) Run(ctx context.Context) error {
 	if w.queue == "" {
 		return errors.New("queue is required")
 	}
-	if err := w.db.WithContext(ctx).AutoMigrate(&video.Notification{}); err != nil {
+	if err := w.db.WithContext(ctx).AutoMigrate(&game.Notification{}); err != nil {
 		return err
 	}
 
@@ -101,7 +101,7 @@ func (w *NotificationWorker) process(ctx context.Context, d amqp.Delivery) error
 	}
 	routingKey := d.RoutingKey
 
-	var notif *video.Notification
+	var notif *game.Notification
 
 	switch {
 	case routingKey == "like.like":
@@ -109,7 +109,7 @@ func (w *NotificationWorker) process(ctx context.Context, d amqp.Delivery) error
 		if err := json.Unmarshal(body, &evt); err != nil {
 			return nil
 		}
-		if evt.UserID == 0 || evt.VideoID == 0 {
+		if evt.UserID == 0 || evt.GameID == 0 {
 			return nil
 		}
 
@@ -122,25 +122,25 @@ func (w *NotificationWorker) process(ctx context.Context, d amqp.Delivery) error
 		if err := w.db.WithContext(ctx).Model(&struct {
 			ID       uint
 			AuthorID uint
-		}{}).Table("videos").Where("id = ?", evt.VideoID).Select("author_id").Scan(&authorID).Error; err != nil {
+		}{}).Table("games").Where("id = ?", evt.GameID).Select("author_id").Scan(&authorID).Error; err != nil {
 			return err
 		}
 		if authorID == 0 || authorID == evt.UserID {
 			return nil
 		}
 
-		notif = &video.Notification{
+		notif = &game.Notification{
 			RecipientID: authorID,
 			SenderID:    evt.UserID,
 			Type:        "like",
-			TargetID:    evt.VideoID,
-			Content:     userName + "点赞了你的视频"}
+			TargetID:    evt.GameID,
+			Content:     userName + "点赞了你的游戏"}
 	case routingKey == "comment.publish":
 		var evt rabbitmq.CommentEvent
 		if err := json.Unmarshal(body, &evt); err != nil {
 			return nil
 		}
-		if evt.AuthorID == 0 || evt.VideoID == 0 {
+		if evt.AuthorID == 0 || evt.GameID == 0 {
 			return nil
 		}
 
@@ -148,24 +148,24 @@ func (w *NotificationWorker) process(ctx context.Context, d amqp.Delivery) error
 		if err := w.db.WithContext(ctx).Model(&struct {
 			ID       uint
 			AuthorID uint
-		}{}).Table("videos").Where("id = ?", evt.VideoID).Select("author_id").Scan(&authorID).Error; err != nil {
+		}{}).Table("games").Where("id = ?", evt.GameID).Select("author_id").Scan(&authorID).Error; err != nil {
 			return err
 		}
 		if authorID == 0 || authorID == evt.AuthorID {
 			return nil
 		}
-		notif = &video.Notification{
+		notif = &game.Notification{
 			RecipientID: authorID,
 			SenderID:    evt.AuthorID,
 			Type:        "comment",
-			TargetID:    evt.VideoID,
-			Content:     evt.Username + "评论了你的视频"}
+			TargetID:    evt.GameID,
+			Content:     evt.Username + "评论了你的游戏"}
 	case routingKey == "social.follow":
 		var evt rabbitmq.SocialEvent
 		if err := json.Unmarshal(body, &evt); err != nil {
 			return nil
 		}
-		if evt.FollowerID == 0 || evt.VloggerID == 0 {
+		if evt.FollowerID == 0 || evt.CreatorID == 0 {
 			return nil
 		}
 
@@ -174,8 +174,8 @@ func (w *NotificationWorker) process(ctx context.Context, d amqp.Delivery) error
 			return err
 		}
 
-		notif = &video.Notification{
-			RecipientID: evt.VloggerID,
+		notif = &game.Notification{
+			RecipientID: evt.CreatorID,
 			SenderID:    evt.FollowerID,
 			Type:        "follow",
 			TargetID:    evt.FollowerID,

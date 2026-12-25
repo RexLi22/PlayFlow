@@ -4,15 +4,15 @@ import (
 	"container/heap"
 	"context"
 	"encoding/json"
-	"feed-video/internal/social"
 	"fmt"
 	"log"
+	"playflow/internal/social"
 	"strconv"
 	"strings"
 	"time"
 
-	redis2 "feed-video/internal/middleware/redis"
-	"feed-video/internal/video"
+	"playflow/internal/game"
+	redis2 "playflow/internal/middleware/redis"
 
 	gocache "github.com/patrickmn/go-cache"
 	"golang.org/x/sync/singleflight"
@@ -34,16 +34,16 @@ const (
 
 type FeedService struct {
 	repo     *FeedRepo
-	likeRepo *video.LikeRepo
+	likeRepo *game.LikeRepo
 	cache    *redis2.Client
-	// L1：进程内缓存，避免同一进程内对同一批视频反复走 Redis + JSON 解析
+	// L1：进程内缓存，避免同一进程内对同一批游戏反复走 Redis + JSON 解析
 	localCache *gocache.Cache
 	//singleflight 的作用是：同一时刻、同一个 key 的并发调用，只让一个真正执行，其他等它的结果
 	group    singleflight.Group
 	cacheTTL time.Duration
 }
 
-func NewFeedService(repo *FeedRepo, likeRepo *video.LikeRepo, cache *redis2.Client) *FeedService {
+func NewFeedService(repo *FeedRepo, likeRepo *game.LikeRepo, cache *redis2.Client) *FeedService {
 	//gocache.New(entityLocalTTL, entityLocalTTL)第一个参数是默认过期时间，第二个是后台清理过期项的间隔
 	return &FeedService{repo: repo, likeRepo: likeRepo, cache: cache,
 		localCache: gocache.New(entityLocalTTL, entityLocalTTL), cacheTTL: 24 * time.Hour}
@@ -56,21 +56,21 @@ func (fs *FeedService) ListLatest(
 	latestID uint,
 	viewerAccountID uint,
 ) (*ListLatestResponse, error) {
-	videos, hasMore, err := fs.listPage(ctx, limit, latestBefore, latestID)
+	games, hasMore, err := fs.listPage(ctx, limit, latestBefore, latestID)
 	if err != nil {
 		return nil, err
 	}
-	liked := fs.likedBy(ctx, viewerAccountID, videos)
-	return buildListLatestResponse(videos, hasMore, liked), nil
+	liked := fs.likedBy(ctx, viewerAccountID, games)
+	return buildListLatestResponse(games, hasMore, liked), nil
 }
 
-// listPage 取一页视频（可能来自时间线、可能来自 MySQL、也可能是拼接结果）。
+// listPage 取一页游戏（可能来自时间线、可能来自 MySQL、也可能是拼接结果）。
 func (fs *FeedService) listPage(
 	ctx context.Context,
 	limit int,
 	latestBefore time.Time,
 	latestID uint,
-) ([]*video.Video, bool, error) {
+) ([]*game.Game, bool, error) {
 	if fs.cache != nil {
 		rawIDs, err := fs.timelineIDs(ctx, limit+1, latestBefore, latestID)
 		ids := timelineIDsToUint(rawIDs)
@@ -78,11 +78,11 @@ func (fs *FeedService) listPage(
 		case err != nil:
 			log.Printf("read timeline failed, fallback to mysql: %v", err)
 		case len(ids) > limit:
-			videos, err := fs.videosByIDs(ctx, ids[:limit])
+			games, err := fs.gamesByIDs(ctx, ids[:limit])
 			if err != nil {
 				return nil, false, err
 			}
-			return videos, true, nil
+			return games, true, nil
 		case len(ids) > 0:
 			return fs.stitchCold(ctx, ids, limit, latestBefore, latestID)
 		case latestBefore.IsZero():
@@ -160,14 +160,14 @@ func (fs *FeedService) stitchCold(
 	limit int,
 	latestBefore time.Time,
 	latestID uint,
-) ([]*video.Video, bool, error) {
-	hot, err := fs.videosByIDs(ctx, ids)
+) ([]*game.Game, bool, error) {
+	hot, err := fs.gamesByIDs(ctx, ids)
 	if err != nil {
 		return nil, false, err
 	}
 
 	if len(hot) == 0 {
-		// 时间线里的 id 在库里都不存在（视频被删），当作时间线不可用
+		// 时间线里的 id 在库里都不存在（游戏被删），当作时间线不可用
 		return fs.coldPage(ctx, limit+1, latestBefore, limit, latestID)
 	}
 
@@ -183,16 +183,16 @@ func (fs *FeedService) stitchCold(
 	return append(hot, cold...), hasMore, nil
 }
 
-// rebuildTimeline 用 MySQL 最新的若干条视频重建时间线索引（幂等，ZAdd 覆盖同 member）。
+// rebuildTimeline 用 MySQL 最新的若干款游戏重建时间线索引（幂等，ZAdd 覆盖同 member）。
 func (fs *FeedService) rebuildTimeline(ctx context.Context) {
 	_, err, _ := fs.group.Do("timeline-rebuild", func() (any, error) {
-		videos, err := fs.repo.ListLatest(ctx, timelineRebuildSize, time.Time{}, 0)
+		games, err := fs.repo.ListLatest(ctx, timelineRebuildSize, time.Time{}, 0)
 		if err != nil {
 			return nil, err
 		}
 
 		key := fs.cache.Key("feed:global_timeline")
-		for _, v := range videos {
+		for _, v := range games {
 			if err := fs.cache.ZAdd(
 				ctx,
 				key,
@@ -203,8 +203,8 @@ func (fs *FeedService) rebuildTimeline(ctx context.Context) {
 			}
 		}
 
-		log.Printf("timeline rebuilt from mysql: %d videos", len(videos))
-		return len(videos), nil
+		log.Printf("timeline rebuilt from mysql: %d games", len(games))
+		return len(games), nil
 	})
 	if err != nil {
 		log.Printf("rebuild timeline failed: %v", err)
@@ -218,7 +218,7 @@ func (fs *FeedService) coldPage(
 	latestBefore time.Time,
 	limit int,
 	latestID uint,
-) ([]*video.Video, bool, error) {
+) ([]*game.Game, bool, error) {
 	key := fmt.Sprintf("cold:%d:%d:%d", count, latestBefore.UnixMilli(), latestID)
 
 	v, err, _ := fs.group.Do(key, func() (any, error) {
@@ -228,12 +228,12 @@ func (fs *FeedService) coldPage(
 		return nil, false, err
 	}
 
-	videos := v.([]*video.Video)
-	hasMore := len(videos) > limit
+	games := v.([]*game.Game)
+	hasMore := len(games) > limit
 	if hasMore {
-		videos = videos[:limit]
+		games = games[:limit]
 	}
-	return videos, hasMore, nil
+	return games, hasMore, nil
 }
 
 func timelineMaxScore(latestBefore time.Time) string {
@@ -255,13 +255,13 @@ func timelineIDsToUint(rawIDs []string) []uint {
 }
 
 func buildListLatestResponse(
-	videos []*video.Video,
+	games []*game.Game,
 	hasMore bool,
 	liked map[uint]bool,
 ) *ListLatestResponse {
-	items := make([]FeedVideoItem, 0, len(videos))
-	for _, v := range videos {
-		items = append(items, FeedVideoItem{
+	items := make([]FeedGameItem, 0, len(games))
+	for _, v := range games {
+		items = append(items, FeedGameItem{
 			ID: v.ID,
 			Author: FeedAuthor{
 				ID:       v.AuthorID,
@@ -269,7 +269,7 @@ func buildListLatestResponse(
 			},
 			Title:       v.Title,
 			Description: v.Description,
-			PlayURL:     v.PlayURL,
+			GameURL:     v.GameURL,
 			CoverURL:    v.CoverURL,
 			CreateTime:  v.CreateTime.UnixMilli(),
 			LikesCount:  v.LikesCount,
@@ -279,34 +279,34 @@ func buildListLatestResponse(
 
 	var nextTime int64
 	var nextID uint
-	if len(videos) > 0 {
-		last := videos[len(videos)-1]
+	if len(games) > 0 {
+		last := games[len(games)-1]
 		nextTime = last.CreateTime.UnixMilli()
 		nextID = last.ID
 	}
 
 	return &ListLatestResponse{
-		VideoList: items,
-		NextTime:  nextTime,
-		NextID:    nextID,
-		HasMore:   hasMore,
+		GameList: items,
+		NextTime: nextTime,
+		NextID:   nextID,
+		HasMore:  hasMore,
 	}
 }
 
-// videosByIDs 按给定 id 的顺序返回视频；顺序与 ids 一致，查不到的 id 直接跳过。
+// gamesByIDs 按给定 id 的顺序返回游戏；顺序与 ids 一致，查不到的 id 直接跳过。
 // 读取顺序：L1 进程内缓存 → L2 Redis 批量 → L3 MySQL。
-func (fs *FeedService) videosByIDs(ctx context.Context, ids []uint) ([]*video.Video, error) {
+func (fs *FeedService) gamesByIDs(ctx context.Context, ids []uint) ([]*game.Game, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 
-	found := make(map[uint]*video.Video, len(ids))
+	found := make(map[uint]*game.Game, len(ids))
 	missed := make([]uint, 0, len(ids))
 
 	// L1：进程内缓存
 	for _, id := range ids {
 		if cached, ok := fs.localCache.Get(entityLocalKey(id)); ok {
-			if v, ok := cached.(video.Video); ok {
+			if v, ok := cached.(game.Game); ok {
 				found[id] = &v
 				continue
 			}
@@ -318,7 +318,7 @@ func (fs *FeedService) videosByIDs(ctx context.Context, ids []uint) ([]*video.Vi
 	if len(missed) > 0 && fs.cache != nil {
 		keys := make([]string, len(missed))
 		for i, id := range missed {
-			keys[i] = fs.cache.Key("video:entity:%d", id)
+			keys[i] = fs.cache.Key("game:entity:%d", id)
 		}
 
 		cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
@@ -326,19 +326,19 @@ func (fs *FeedService) videosByIDs(ctx context.Context, ids []uint) ([]*video.Vi
 		cancel()
 
 		if err != nil {
-			log.Printf("read video entity cache failed, fallback to mysql: %v", err)
+			log.Printf("read game entity cache failed, fallback to mysql: %v", err)
 		} else {
 			stillMissed := make([]uint, 0, len(missed))
 			for i, raw := range values {
 				id := missed[i]
 
-				var v video.Video
+				var v game.Game
 				if raw == nil {
 					stillMissed = append(stillMissed, id)
 					continue
 				}
 				if err := json.Unmarshal(raw, &v); err != nil {
-					log.Printf("drop invalid video entity cache: id=%d err=%v", id, err)
+					log.Printf("drop invalid game entity cache: id=%d err=%v", id, err)
 					stillMissed = append(stillMissed, id)
 					continue
 				}
@@ -352,7 +352,7 @@ func (fs *FeedService) videosByIDs(ctx context.Context, ids []uint) ([]*video.Vi
 
 	// L3：MySQL（一次 IN 查询，同批 id 的并发回源由 singleflight 合并）
 	if len(missed) > 0 {
-		loaded, err := fs.loadVideosFromMySQL(ctx, missed)
+		loaded, err := fs.loadGamesFromMySQL(ctx, missed)
 		if err != nil {
 			return nil, err
 		}
@@ -361,7 +361,7 @@ func (fs *FeedService) videosByIDs(ctx context.Context, ids []uint) ([]*video.Vi
 		}
 	}
 
-	ordered := make([]*video.Video, 0, len(ids))
+	ordered := make([]*game.Game, 0, len(ids))
 	for _, id := range ids {
 		if v, ok := found[id]; ok {
 			ordered = append(ordered, v)
@@ -370,30 +370,30 @@ func (fs *FeedService) videosByIDs(ctx context.Context, ids []uint) ([]*video.Vi
 	return ordered, nil
 }
 
-// loadVideosFromMySQL 回源 MySQL，并把结果回填 L1/L2。
-func (fs *FeedService) loadVideosFromMySQL(ctx context.Context, ids []uint) ([]*video.Video, error) {
+// loadGamesFromMySQL 回源 MySQL，并把结果回填 L1/L2。
+func (fs *FeedService) loadGamesFromMySQL(ctx context.Context, ids []uint) ([]*game.Game, error) {
 	v, err, _ := fs.group.Do(entityLoadKey(ids), func() (any, error) {
-		videos, err := fs.repo.GetByIDs(ctx, ids)
+		games, err := fs.repo.GetByIDs(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
 
-		for _, v := range videos {
+		for _, v := range games {
 			snapshot := *v // 缓存里存值拷贝，避免和本次响应共享同一块内存
 			encoded, err := json.Marshal(snapshot)
 			if err != nil {
-				log.Printf("marshal video entity failed: id=%d err=%v", snapshot.ID, err)
+				log.Printf("marshal game entity failed: id=%d err=%v", snapshot.ID, err)
 				continue
 			}
 			fs.localCache.Set(entityLocalKey(snapshot.ID), snapshot, entityLocalTTL)
 			fs.writeEntityCache(snapshot.ID, encoded)
 		}
-		return videos, nil
+		return games, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return v.([]*video.Video), nil
+	return v.([]*game.Game), nil
 }
 
 // writeEntityCache 回写 L2；失败只记日志，不影响本次响应。
@@ -406,8 +406,8 @@ func (fs *FeedService) writeEntityCache(id uint, encoded []byte) {
 	setCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
-	if err := fs.cache.SetBytes(setCtx, fs.cache.Key("video:entity:%d", id), encoded, entityRedisTTL); err != nil {
-		log.Printf("write video entity cache failed: id=%d err=%v", id, err)
+	if err := fs.cache.SetBytes(setCtx, fs.cache.Key("game:entity:%d", id), encoded, entityRedisTTL); err != nil {
+		log.Printf("write game entity cache failed: id=%d err=%v", id, err)
 	}
 }
 
@@ -422,10 +422,10 @@ func entityLoadKey(ids []uint) string {
 
 // entityLocalKey 是 L1 的键；L1 不带 v1: 前缀，与 Redis 客户端解耦（Redis 禁用时 L1 仍可用）。
 func entityLocalKey(id uint) string {
-	return "video:entity:" + strconv.FormatUint(uint64(id), 10)
+	return "game:entity:" + strconv.FormatUint(uint64(id), 10)
 }
 
-// timelineMember 把视频 id 编码成定长时间线成员。
+// timelineMember 把游戏 id 编码成定长时间线成员。
 // ZSET 的 member 是字符串，Redis 在 score 相同时按 member 的字典序排。而字典序和数值序不是一回事
 // 补零后三种字符串长度相同，"逐字符比较"等价于"逐位比较数字"，字典序就等于数值序
 func timelineMember(id uint) string {
@@ -440,18 +440,18 @@ func membersToIDs(members []redis2.ScoredMember) []string {
 	return ids
 }
 
-// likedBy 批量取"当前查看者赞过哪些视频"；匿名、无 likeRepo 或查询失败时返回 nil（全部 false）。
+// likedBy 批量取"当前查看者赞过哪些游戏"；匿名、无 likeRepo 或查询失败时返回 nil（全部 false）。
 func (fs *FeedService) likedBy(
 	ctx context.Context,
 	viewerAccountID uint,
-	videos []*video.Video,
+	games []*game.Game,
 ) map[uint]bool {
-	if viewerAccountID == 0 || fs.likeRepo == nil || len(videos) == 0 {
+	if viewerAccountID == 0 || fs.likeRepo == nil || len(games) == 0 {
 		return nil
 	}
 
-	ids := make([]uint, 0, len(videos))
-	for _, v := range videos {
+	ids := make([]uint, 0, len(games))
+	for _, v := range games {
 		ids = append(ids, v.ID)
 	}
 
@@ -469,9 +469,9 @@ func (fs *FeedService) likedBy(
 //  1. FollowingStreams 先 SMEMBERS 取关注作者集合；
 //  2. 再一次 pipeline 取回收件箱流和每个关注作者的发件箱流；
 //  3. 在 Go 里按 (score, member) 对多条有序流做 k-way merge；
-//  4. 按 video_id 去重，按 (latest_time, latest_id) 过滤已读，
+//  4. 按 game_id 去重，按 (latest_time, latest_id) 过滤已读，
 //     再按当前关注关系过滤取关后残留的收件箱条目；
-//  5. 批量取视频实体与点赞状态，返回本页和下一页游标。
+//  5. 批量取游戏实体与点赞状态，返回本页和下一页游标。
 //
 // 降级路径：
 //   - Redis 不可用、pipeline 读取失败、关注集合缺失且修复失败时，
@@ -489,7 +489,7 @@ func (fs *FeedService) ListByFollowing(
 	viewerAccountID uint,
 ) (*ListByFollowingResponse, error) {
 	if viewerAccountID == 0 {
-		return &ListByFollowingResponse{VideoList: []FeedVideoItem{}}, nil
+		return &ListByFollowingResponse{GameList: []FeedGameItem{}}, nil
 	}
 	if fs.cache == nil {
 		return fs.listFollowingFromDB(ctx, limit, latestBefore, latestID, viewerAccountID)
@@ -524,7 +524,7 @@ func (fs *FeedService) ListByFollowing(
 			return nil, dbErr
 		}
 		if len(ids) == 0 {
-			return &ListByFollowingResponse{VideoList: []FeedVideoItem{}}, nil
+			return &ListByFollowingResponse{GameList: []FeedGameItem{}}, nil
 		}
 		if addErr := fs.cache.SAdd(ctx, followingKey, ids...); addErr != nil {
 			log.Printf("repair following cache failed: account=%d err=%v", viewerAccountID, addErr)
@@ -546,7 +546,7 @@ func (fs *FeedService) ListByFollowing(
 		streams, fetchCount, hasCursor, cursorScore, cursorMember,
 	)
 
-	valid := make([]*video.Video, 0, limit+1)
+	valid := make([]*game.Game, 0, limit+1)
 	consumed := 0
 	for consumed < len(candidates) && len(valid) < limit+1 {
 		end := consumed + limit + 1
@@ -556,20 +556,20 @@ func (fs *FeedService) ListByFollowing(
 
 		ids := make([]uint, 0, end-consumed)
 		for _, candidate := range candidates[consumed:end] {
-			ids = append(ids, candidate.videoID)
+			ids = append(ids, candidate.gameID)
 		}
 
-		videos, err := fs.videosByIDs(ctx, ids)
+		games, err := fs.gamesByIDs(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
-		byID := make(map[uint]*video.Video, len(videos))
-		for _, v := range videos {
+		byID := make(map[uint]*game.Game, len(games))
+		for _, v := range games {
 			byID[v.ID] = v
 		}
 
 		for _, candidate := range candidates[consumed:end] {
-			v := byID[candidate.videoID]
+			v := byID[candidate.gameID]
 			if v == nil {
 				continue
 			}
@@ -603,20 +603,20 @@ func (fs *FeedService) ListByFollowing(
 	}
 
 	return &ListByFollowingResponse{
-		VideoList: items,
-		NextTime:  nextTime,
-		NextID:    nextID,
-		HasMore:   hasMore,
+		GameList: items,
+		NextTime: nextTime,
+		NextID:   nextID,
+		HasMore:  hasMore,
 	}, nil
 }
 
-// followingCandidate 是 k-way merge 后的一条候选视频。
+// followingCandidate 是 k-way merge 后的一款候选游戏。
 // score/member 保留原始 ZSET 排序信息，便于调试和后续扩展；
-// 当前真正参与后续处理的是 videoID。
+// 当前真正参与后续处理的是 gameID。
 type followingCandidate struct {
-	videoID uint
-	score   int64
-	member  string
+	gameID uint
+	score  int64
+	member string
 }
 
 // followingStreamHead 是堆里的一个“流头”：
@@ -631,14 +631,14 @@ type followingStreamHead struct {
 
 // // followingStreamHeap 是多路归并用的最大堆，实现 container/heap.Interface。
 // // 它不存完整数据，只存每条流的当前队首，因此堆大小等于流数量，
-// // 而不是候选视频数量。
+// // 而不是候选游戏数量。
 type followingStreamHeap []followingStreamHead
 
 // Len 返回堆中还有剩余元素的流的数量。
 func (h followingStreamHeap) Len() int { return len(h) }
 
 // Less 定义最大堆顺序：score 大的优先；score 相同时 member 大的优先。
-// member 是 20 位补零的视频 id，字典序与数值序一致。
+// member 是 20 位补零的游戏 id，字典序与数值序一致。
 func (h followingStreamHeap) Less(i, j int) bool {
 	if h[i].score != h[j].score {
 		return h[i].score > h[j].score
@@ -676,7 +676,7 @@ func (h *followingStreamHeap) Pop() any {
 //  1. 把 inbox 和每个 outbox 组装成多条流，并把每条流的第一个元素放进最大堆；
 //  2. 反复弹出堆顶（当前全局最新），把该流的指针后移，再把新队首压回堆；
 //  3. 跳过游标范围内的数据（score > 游标，或 score 相同且 member >= 游标）；
-//  4. 用 video_id 去重：同一条视频可能同时出现在收件箱和作者发件箱。
+//  4. 用 game_id 去重：同一款游戏可能同时出现在收件箱和作者发件箱。
 //
 // 返回：
 //   - candidates：按 (score, member) 全局倒序、去重后的候选；
@@ -747,18 +747,18 @@ func mergeFollowingStreams(
 			}
 		}
 
-		videoID, ok := parseFollowingVideoID(head.member)
+		gameID, ok := parseFollowingGameID(head.member)
 		if !ok {
 			continue
 		}
-		if _, exists := seen[videoID]; exists {
+		if _, exists := seen[gameID]; exists {
 			continue
 		}
-		seen[videoID] = struct{}{}
+		seen[gameID] = struct{}{}
 		candidates = append(candidates, followingCandidate{
-			videoID: videoID,
-			score:   head.score,
-			member:  head.member,
+			gameID: gameID,
+			score:  head.score,
+			member: head.member,
 		})
 	}
 
@@ -766,22 +766,22 @@ func mergeFollowingStreams(
 }
 
 // parseFollowingMember 校验一条 ZSET 记录并转成 merge 需要的格式。
-// score 是秒级时间戳，必须为正；member 是 20 位补零的 video_id，
+// score 是秒级时间戳，必须为正；member 是 20 位补零的 game_id，
 // 必须能解析且非 0。非法记录（旧格式、脏数据、0 分）直接跳过，
 // 不阻断整页。
 func parseFollowingMember(member redis2.ScoredMember) (int64, string, bool) {
 	if member.Score <= 0 {
 		return 0, "", false
 	}
-	if _, ok := parseFollowingVideoID(member.Member); !ok {
+	if _, ok := parseFollowingGameID(member.Member); !ok {
 		return 0, "", false
 	}
 	return int64(member.Score), member.Member, true
 }
 
-// // parseFollowingVideoID 把 ZSET 的 member 字符串解析成 video_id。
+// // parseFollowingGameID 把 ZSET 的 member 字符串解析成 game_id。
 // // 解析失败或 id 为 0 返回 false，调用方跳过该条。
-func parseFollowingVideoID(member string) (uint, bool) {
+func parseFollowingGameID(member string) (uint, bool) {
 	id, err := strconv.ParseUint(member, 10, 64)
 	if err != nil || id == 0 {
 		return 0, false
@@ -824,40 +824,40 @@ func (fs *FeedService) listFollowingFromDB(
 	latestID uint,
 	viewerAccountID uint,
 ) (*ListByFollowingResponse, error) {
-	videos, err := fs.repo.ListByFollowing(
+	games, err := fs.repo.ListByFollowing(
 		ctx, limit+1, viewerAccountID, latestBefore, latestID,
 	)
 	if err != nil {
 		return nil, err
 	}
 
-	hasMore := len(videos) > limit
+	hasMore := len(games) > limit
 	if hasMore {
-		videos = videos[:limit]
+		games = games[:limit]
 	}
 
-	liked := fs.likedBy(ctx, viewerAccountID, videos)
+	liked := fs.likedBy(ctx, viewerAccountID, games)
 
 	var nextTime int64
 	var nextID uint
-	if len(videos) > 0 {
-		last := videos[len(videos)-1]
+	if len(games) > 0 {
+		last := games[len(games)-1]
 		nextTime = last.CreateTime.Unix()
 		nextID = last.ID
 	}
 
 	return &ListByFollowingResponse{
-		VideoList: buildFeedItemsWithSeconds(videos, liked),
-		NextTime:  nextTime,
-		NextID:    nextID,
-		HasMore:   hasMore,
+		GameList: buildFeedItemsWithSeconds(games, liked),
+		NextTime: nextTime,
+		NextID:   nextID,
+		HasMore:  hasMore,
 	}, nil
 }
 
-func buildFeedItemsWithSeconds(videos []*video.Video, liked map[uint]bool) []FeedVideoItem {
-	items := make([]FeedVideoItem, 0, len(videos))
-	for _, v := range videos {
-		items = append(items, FeedVideoItem{
+func buildFeedItemsWithSeconds(games []*game.Game, liked map[uint]bool) []FeedGameItem {
+	items := make([]FeedGameItem, 0, len(games))
+	for _, v := range games {
+		items = append(items, FeedGameItem{
 			ID: v.ID,
 			Author: FeedAuthor{
 				ID:       v.AuthorID,
@@ -865,7 +865,7 @@ func buildFeedItemsWithSeconds(videos []*video.Video, liked map[uint]bool) []Fee
 			},
 			Title:       v.Title,
 			Description: v.Description,
-			PlayURL:     v.PlayURL,
+			GameURL:     v.GameURL,
 			CoverURL:    v.CoverURL,
 			CreateTime:  v.CreateTime.Unix(),
 			LikesCount:  v.LikesCount,
@@ -881,19 +881,19 @@ func (fs *FeedService) ListLikesCount(
 	cursor *LikesCountCursor,
 	viewerAccountID uint,
 ) (*ListLikesCountResponse, error) {
-	videos, err := fs.repo.ListLikesCountWithCursor(ctx, limit, cursor)
+	games, err := fs.repo.ListLikesCountWithCursor(ctx, limit, cursor)
 	if err != nil {
 		return nil, err
 	}
 
-	liked := fs.likedBy(ctx, viewerAccountID, videos)
+	liked := fs.likedBy(ctx, viewerAccountID, games)
 	resp := &ListLikesCountResponse{
-		VideoList: buildFeedItemsWithSeconds(videos, liked),
-		HasMore:   len(videos) == limit,
+		GameList: buildFeedItemsWithSeconds(games, liked),
+		HasMore:  len(games) == limit,
 	}
 
-	if len(videos) > 0 {
-		last := videos[len(videos)-1]
+	if len(games) > 0 {
+		last := games[len(games)-1]
 		nextLikesCountBefore := last.LikesCount
 		nextIDBefore := last.ID
 		resp.NextLikesCountBefore = &nextLikesCountBefore
@@ -924,12 +924,12 @@ func (fs *FeedService) ListByPopularity(
 		keys := make([]string, 0, win)
 		for i := 0; i < win; i++ {
 			keys = append(keys, fs.cache.Key(
-				"hot:video:1m:%s",
+				"hot:game:1m:%s",
 				asOf.Add(-time.Duration(i)*time.Minute).Format("200601021504"),
 			))
 		}
 		// 同一个 as_of 的合并快照，翻页时复用；只留 2 分钟
-		dest := fs.cache.Key("hot:video:merge:1m:%s", asOf.Format("200601021504"))
+		dest := fs.cache.Key("hot:game:merge:1m:%s", asOf.Format("200601021504"))
 		opCtx, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
 		defer cancel()
 
@@ -946,7 +946,7 @@ func (fs *FeedService) ListByPopularity(
 		// 翻到快照末尾：返回空页，保留 as_of 供客户端识别
 		if err == nil && len(members) == 0 && offset > 0 {
 			return &ListByPopularityResponse{
-				VideoList:  []FeedVideoItem{},
+				GameList:   []FeedGameItem{},
 				AsOf:       asOf.Unix(),
 				NextOffset: offset,
 				HasMore:    false,
@@ -962,13 +962,13 @@ func (fs *FeedService) ListByPopularity(
 				}
 			}
 
-			videos, loadErr := fs.repo.GetByIDs(ctx, ids)
+			games, loadErr := fs.repo.GetByIDs(ctx, ids)
 			if loadErr == nil {
-				byID := make(map[uint]*video.Video, len(videos))
-				for _, v := range videos {
+				byID := make(map[uint]*game.Game, len(games))
+				for _, v := range games {
 					byID[v.ID] = v
 				}
-				ordered := make([]*video.Video, 0, len(ids))
+				ordered := make([]*game.Game, 0, len(ids))
 				for _, id := range ids {
 					if v := byID[id]; v != nil {
 						ordered = append(ordered, v)
@@ -978,7 +978,7 @@ func (fs *FeedService) ListByPopularity(
 				liked := fs.likedBy(ctx, viewerAccountID, ordered)
 				items := buildFeedItemsWithSeconds(ordered, liked)
 				resp := &ListByPopularityResponse{
-					VideoList:  items,
+					GameList:   items,
 					AsOf:       asOf.Unix(),
 					NextOffset: offset + len(items),
 					HasMore:    len(items) == limit,
@@ -997,20 +997,20 @@ func (fs *FeedService) ListByPopularity(
 		}
 	}
 	// 路径 B：MySQL 回退
-	videos, err := fs.repo.ListByPopularity(ctx, limit, latestPopularity, latestBefore, latestIDBefore)
+	games, err := fs.repo.ListByPopularity(ctx, limit, latestPopularity, latestBefore, latestIDBefore)
 	if err != nil {
 		return nil, err
 	}
 
-	liked := fs.likedBy(ctx, viewerAccountID, videos)
+	liked := fs.likedBy(ctx, viewerAccountID, games)
 	resp := &ListByPopularityResponse{
-		VideoList:  buildFeedItemsWithSeconds(videos, liked),
+		GameList:   buildFeedItemsWithSeconds(games, liked),
 		AsOf:       0,
 		NextOffset: 0,
-		HasMore:    len(videos) == limit,
+		HasMore:    len(games) == limit,
 	}
-	if len(videos) > 0 {
-		last := videos[len(videos)-1]
+	if len(games) > 0 {
+		last := games[len(games)-1]
 		nextPopularity := last.Popularity
 		nextBefore := last.CreateTime
 		nextID := last.ID
@@ -1026,12 +1026,12 @@ func (fs *FeedService) ListByTag(
 	tagName string,
 	limit int,
 	viewerAccountID uint,
-) ([]FeedVideoItem, error) {
-	videos, err := fs.repo.ListByTag(ctx, tagName, limit)
+) ([]FeedGameItem, error) {
+	games, err := fs.repo.ListByTag(ctx, tagName, limit)
 	if err != nil {
 		return nil, err
 	}
 
-	liked := fs.likedBy(ctx, viewerAccountID, videos)
-	return buildFeedItemsWithSeconds(videos, liked), nil
+	liked := fs.likedBy(ctx, viewerAccountID, games)
+	return buildFeedItemsWithSeconds(games, liked), nil
 }

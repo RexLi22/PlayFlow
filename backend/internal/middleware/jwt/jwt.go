@@ -3,11 +3,11 @@ package jwt
 import (
 	"context"
 	"errors"
-	"feed-video/internal/account"
-	"feed-video/internal/auth"
-	redis2 "feed-video/internal/middleware/redis"
 	"log"
 	"net/http"
+	"playflow/internal/account"
+	"playflow/internal/auth"
+	redis2 "playflow/internal/middleware/redis"
 	"strings"
 	"time"
 

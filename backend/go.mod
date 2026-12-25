@@ -1,4 +1,4 @@
-module feed-video
+module playflow
 
 go 1.27.1
 

@@ -9,11 +9,11 @@ import (
 )
 
 const (
-	popularityExchange   = "video.popularity.events"
-	popularityQueue      = "video.popularity.events.queue"
-	popularityBindingKey = "video.popularity.*"
+	popularityExchange   = "game.popularity.events"
+	popularityQueue      = "game.popularity.events.queue"
+	popularityBindingKey = "game.popularity.*"
 
-	popularityUpdateRK = "video.popularity.update"
+	popularityUpdateRK = "game.popularity.update"
 )
 
 // PopularityQueueName 供消费者声明要消费的队列名。
@@ -21,7 +21,7 @@ const PopularityQueueName = popularityQueue
 
 type PopularityEvent struct {
 	EventID    string    `json:"event_id"`
-	VideoID    uint      `json:"video_id"`
+	GameID     uint      `json:"game_id"`
 	Change     int64     `json:"change"`
 	OccurredAt time.Time `json:"occurred_at"`
 }
@@ -48,12 +48,12 @@ func NewPopularityMQ(base *Client) (*PopularityMQ, error) {
 	return &PopularityMQ{ch: ch}, nil
 }
 
-func (p *PopularityMQ) Update(ctx context.Context, videoID uint, change int64) error {
+func (p *PopularityMQ) Update(ctx context.Context, gameID uint, change int64) error {
 	if p == nil || p.ch == nil {
 		return errors.New("popularity mq is not initialized")
 	}
-	if videoID == 0 || change == 0 {
-		return errors.New("videoID and change are required")
+	if gameID == 0 || change == 0 {
+		return errors.New("gameID and change are required")
 	}
 
 	id, err := newEventID(16)
@@ -63,7 +63,7 @@ func (p *PopularityMQ) Update(ctx context.Context, videoID uint, change int64) e
 
 	event := PopularityEvent{
 		EventID:    id,
-		VideoID:    videoID,
+		GameID:     gameID,
 		Change:     change,
 		OccurredAt: time.Now().UTC(),
 	}

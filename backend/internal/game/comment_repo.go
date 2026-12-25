@@ -1,4 +1,4 @@
-package video
+package game
 
 import (
 	"context"
@@ -19,10 +19,10 @@ func (repo *CommentRepo) CreateComment(ctx context.Context, comment *Comment) er
 	return repo.db.WithContext(ctx).Create(comment).Error
 }
 
-func (repo *CommentRepo) GetAllComments(ctx context.Context, videoID uint) ([]Comment, error) {
+func (repo *CommentRepo) GetAllComments(ctx context.Context, gameID uint) ([]Comment, error) {
 	var comments []Comment
 	err := repo.db.WithContext(ctx).
-		Where("video_id = ?", videoID).
+		Where("game_id = ?", gameID).
 		Order("created_at asc").
 		Limit(200).
 		Find(&comments).Error
