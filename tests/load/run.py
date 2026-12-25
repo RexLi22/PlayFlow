@@ -133,10 +133,16 @@ def seed(sql, rc):
             raise RuntimeError("需要全新压测库")
         session.headers.pop("Authorization")
         sql.execute("SET SESSION cte_max_recursion_depth=10000")
-        sql.execute("""INSERT INTO games(id,author_id,username,title,description,cover_url,create_time,status,likes_count,popularity,play_count)
+        # 以已发布游戏为时间基准，避免宿主机与 MySQL 容器时钟偏差改变首页顺序。
+        sql.execute("SELECT create_time FROM games WHERE id=1")
+        base_time = sql.fetchone()[0] + dt.timedelta(seconds=1)
+        sql.execute(
+            """INSERT INTO games(id,author_id,username,title,description,cover_url,create_time,status,likes_count,popularity,play_count)
     WITH RECURSIVE seq(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM seq WHERE i<10000)
     SELECT i,1,'bench_creator',CONCAT('Sample game ',i),REPEAT('PlayFlow ',8),'/static/covers/load.png',
-       DATE_ADD(NOW(3),INTERVAL i MICROSECOND),'PUBLISHED',i,i,0 FROM seq""")
+       DATE_ADD(%s,INTERVAL i MICROSECOND),'PUBLISHED',i,i,0 FROM seq""",
+            (base_time,),
+        )
         time.sleep(2)
     sql.execute(
         "SELECT count(*),sum(title='Load fixture' AND id=1),sum(title LIKE 'Sample game %') FROM games"

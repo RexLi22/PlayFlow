@@ -960,19 +960,9 @@ func (fs *FeedService) ListByPopularity(
 				}
 			}
 
-			games, loadErr := fs.repo.GetByIDs(ctx, ids)
+			// 复用游戏实体缓存，未命中的游戏批量回源后仍按热榜顺序返回。
+			ordered, loadErr := fs.gamesByIDs(ctx, ids)
 			if loadErr == nil {
-				byID := make(map[uint]*game.Game, len(games))
-				for _, v := range games {
-					byID[v.ID] = v
-				}
-				ordered := make([]*game.Game, 0, len(ids))
-				for _, id := range ids {
-					if v := byID[id]; v != nil {
-						ordered = append(ordered, v)
-					}
-				}
-
 				liked := fs.likedBy(ctx, viewerAccountID, ordered)
 				items := buildFeedItemsWithSeconds(ordered, liked)
 				resp := &ListByPopularityResponse{

@@ -1,5 +1,9 @@
 # PlayFlow 压测复现
 
+[热榜实体缓存对照与混合压测](../../docs/hot-feed-cache.md) · [单接口原始记录](results/hot-cache.jsonl) · [混合流量原始记录](results/hot-cache-mixed.json)
+
+复现旧的连接池实验请使用 `e77392f`。当前版本的热榜已复用实体缓存，同一请求的 MySQL 查询量会显著不同。
+
 [实测报告](../../docs/load-test.md) · [单接口采样](results/requests.jsonl) · [混合场景采样](results/mixed.json)
 
 ## 环境
