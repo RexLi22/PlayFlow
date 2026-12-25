@@ -2,6 +2,7 @@ package rabbitmq
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -9,6 +10,9 @@ import (
 )
 
 const (
+	JobsExchange       = "game.jobs"
+	PackageQueue       = "game.package.queue"
+	PackageRoute       = "package.process"
 	timelineExchange   = "game.timeline.events"
 	timelineQueue      = "game.timeline.update.queue"
 	timelineBindingKey = "game.timeline.*"
@@ -43,6 +47,18 @@ func NewTimelineMQ(base *Client) (*TimelineMQ, error) {
 		return nil, err
 	}
 
+	if err := DeclareFanoutTopic(ch); err != nil {
+		ch.Close()
+		return nil, err
+	}
+	if err := DeclareTopic(ch, JobsExchange, PackageQueue, PackageRoute); err != nil {
+		ch.Close()
+		return nil, err
+	}
+	if err := ch.Confirm(false); err != nil {
+		ch.Close()
+		return nil, err
+	}
 	return &TimelineMQ{ch: ch}, nil
 }
 
@@ -63,7 +79,7 @@ func (t *TimelineMQ) PublishGame(
 		return err
 	}
 
-	return PublishJSON(ctx, t.ch, timelineExchange, timelinePublishRK, TimelineEvent{
+	return t.PublishConfirmed(ctx, timelineExchange, timelinePublishRK, TimelineEvent{
 		EventID:    eventID,
 		GameID:     gameID,
 		CreateTime: createTime.UnixMilli(),
@@ -76,4 +92,30 @@ func (t *TimelineMQ) Close() error {
 		return nil
 	}
 	return t.ch.Close()
+}
+
+// 专用 Outbox 通道串行等待发布确认，超时或否认时保留待投递记录。
+func (t *TimelineMQ) PublishConfirmed(ctx context.Context, exchange, key string, value any) error {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	confirm, err := t.ch.PublishWithDeferredConfirmWithContext(ctx, exchange, key, false, false, amqp.Publishing{
+		ContentType: "application/json", DeliveryMode: amqp.Persistent, Body: body, Timestamp: time.Now()})
+	if err != nil {
+		return err
+	}
+	if confirm == nil {
+		return errors.New("publish confirmation unavailable")
+	}
+	ok, err := confirm.WaitContext(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("broker rejected event")
+	}
+	return nil
 }

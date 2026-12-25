@@ -46,11 +46,17 @@ func StartOutboxPoller(db *gorm.DB, tmq *rabbitmq.TimelineMQ) {
 			}
 
 			for _, msg := range messages {
-				if err := tmq.PublishGame(
-					context.Background(), //返回一个空的 Context，这个 Context 永远不会被取消、没有截止时间、也不携带任何值
-					msg.GameID,
-					msg.CreateTime,
-				); err != nil {
+				var err error
+				switch msg.EventType {
+				case game.EventTypeGamePublished:
+					err = tmq.PublishGame(context.Background(), msg.GameID, msg.CreateTime)
+				case game.EventPackageUploaded:
+					err = tmq.PublishConfirmed(context.Background(), rabbitmq.JobsExchange, rabbitmq.PackageRoute, msg)
+				default:
+					err = fmt.Errorf("unknown outbox type %q", msg.EventType)
+				}
+				if err != nil {
+					time.Sleep(outboxPollInterval)
 					log.Printf(
 						"publish outbox message failed: id=%d game_id=%d err=%v",
 						msg.ID,

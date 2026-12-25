@@ -12,7 +12,6 @@ type FeedGameItem struct {
 	Author      FeedAuthor `json:"author"`
 	Title       string     `json:"title"`
 	Description string     `json:"description,omitempty"`
-	GameURL     string     `json:"game_url"`
 	CoverURL    string     `json:"cover_url"`
 	CreateTime  int64      `json:"create_time"`
 	LikesCount  int64      `json:"likes_count"`

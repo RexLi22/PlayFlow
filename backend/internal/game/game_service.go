@@ -26,7 +26,7 @@ func NewGameService(repo *GameRepo, cache *redis2.Client) *GameService {
 
 func (gs *GameService) Publish(
 	ctx context.Context,
-	game *Game,
+	game *Game, packageID uint,
 ) error {
 	if game == nil {
 		return fmt.Errorf("%w: game is required", ErrInvalidGame)
@@ -40,7 +40,6 @@ func (gs *GameService) Publish(
 	}
 
 	game.Title = strings.TrimSpace(game.Title)
-	game.GameURL = strings.TrimSpace(game.GameURL)
 	game.CoverURL = strings.TrimSpace(game.CoverURL)
 
 	if game.Title == "" ||
@@ -58,14 +57,6 @@ func (gs *GameService) Publish(
 		)
 	}
 
-	if game.GameURL == "" ||
-		utf8.RuneCountInString(game.GameURL) > 255 {
-		return fmt.Errorf(
-			"%w: game_url must contain 1 to 255 characters",
-			ErrInvalidGame,
-		)
-	}
-
 	if game.CoverURL == "" ||
 		utf8.RuneCountInString(game.CoverURL) > 255 {
 		return fmt.Errorf(
@@ -74,7 +65,7 @@ func (gs *GameService) Publish(
 		)
 	}
 
-	_, err := gs.repo.CreateGameWithOutbox(ctx, game, EventTypeGamePublished)
+	_, err := gs.repo.CreateGameWithOutbox(ctx, game, packageID)
 	return err
 }
 

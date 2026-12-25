@@ -48,7 +48,7 @@ func New() (*Store, error) {
 	return &Store{client: internal, signer: public}, nil
 }
 
-// Both buckets are private. The signer uses the public proxy host, never the internal endpoint.
+// 两个存储桶都保持私有。签名使用浏览器访问的代理地址，不能使用容器内网地址。
 func (s *Store) Init(ctx context.Context) error {
 	for _, bucket := range []string{Packages, Games} {
 		ok, err := s.client.BucketExists(ctx, bucket)

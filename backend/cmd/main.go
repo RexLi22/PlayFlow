@@ -13,6 +13,7 @@ import (
 	"playflow/internal/middleware/rabbitmq"
 	"playflow/internal/middleware/redis"
 	"playflow/internal/observability"
+	"playflow/internal/storage"
 	"playflow/internal/worker"
 	"strconv"
 	"time"
@@ -219,7 +220,16 @@ func run() error {
 		}()
 	}
 
-	r := http.SetRouter(database, cache, rmq, likeMQ, commentMQ, socialMQ, popularityMQ)
+	store, err := storage.New()
+	if err != nil {
+		return err
+	}
+	initCtx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stop()
+	if err := store.Init(initCtx); err != nil {
+		return fmt.Errorf("initialize game storage: %w", err)
+	}
+	r := http.SetRouter(database, store, cache, rmq, likeMQ, commentMQ, socialMQ, popularityMQ)
 	log.Printf("API starting on :%d", port)
 	//strconv.Itoa将整数（Integer）转换成字符串（String）
 	addr := ":" + strconv.Itoa(port)

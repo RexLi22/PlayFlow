@@ -9,7 +9,7 @@ import (
 )
 
 func TestGameFeedResponses(t *testing.T) {
-	item := &game.Game{ID: 42, AuthorID: 7, GameURL: "/static/games/7/demo.zip", CreateTime: time.UnixMilli(1234567)}
+	item := &game.Game{ID: 42, AuthorID: 7, LegacyURL: "/static/games/7/demo.zip", CreateTime: time.UnixMilli(1234567)}
 	games := []*game.Game{item}
 	liked := map[uint]bool{item.ID: true}
 	latest := buildListLatestResponse(games, true, liked)
@@ -38,7 +38,7 @@ func TestGameFeedResponses(t *testing.T) {
 			if err := json.Unmarshal(data, &body); err != nil {
 				t.Fatal(err)
 			}
-			if len(body.Games) != 1 || body.Games[0].ID != item.ID || body.Games[0].URL != item.GameURL || !body.Games[0].Liked {
+			if len(body.Games) != 1 || body.Games[0].ID != item.ID || body.Games[0].URL != "" || !body.Games[0].Liked {
 				t.Fatalf("unexpected game list: %s", data)
 			}
 		})

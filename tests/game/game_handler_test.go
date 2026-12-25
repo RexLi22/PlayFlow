@@ -3,17 +3,24 @@ package game
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 )
+
+type uploadStub struct{ data []byte }
+
+func (s *uploadStub) Upload(_ context.Context, author uint, r io.Reader, n int64) (*GameVersion, error) {
+	data, err := io.ReadAll(r)
+	s.data = data
+	return &GameVersion{ID: 3, Status: Uploaded, AuthorID: author, FileSize: n}, err
+}
 
 func TestUploadGame(t *testing.T) {
 	t.Chdir(t.TempDir())
@@ -30,7 +37,7 @@ func TestUploadGame(t *testing.T) {
 		name   string
 		status int
 	}{
-		{"demo.ZIP", http.StatusOK},
+		{"demo.ZIP", http.StatusAccepted},
 		{"demo.zip.txt", http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,27 +58,22 @@ func TestUploadGame(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/game/uploadGame", &body)
 			c.Request.Header.Set("Content-Type", form.FormDataContentType())
 			c.Set("accountID", uint(7))
-			NewGameHandler(nil).UploadGame(c)
+			stub := &uploadStub{}
+			NewGameHandler(nil, stub).UploadGame(c)
 			if rec.Code != tc.status {
 				t.Fatalf("status %d: %s", rec.Code, rec.Body)
 			}
-			if rec.Code != http.StatusOK {
+			if rec.Code != http.StatusAccepted {
 				return
 			}
-			var result map[string]string
+			var result GameVersion
 			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
-			const prefix = "http://example.com/static/"
-			url := result["game_url"]
-			if url != result["url"] || !strings.HasPrefix(url, prefix+"games/7/") || !strings.HasSuffix(url, ".zip") {
-				t.Fatalf("unexpected game URL: %v", result)
+			if result.ID != 3 || result.Status != Uploaded || result.FileSize != int64(archive.Len()) {
+				t.Fatal(result)
 			}
-			data, err := os.ReadFile(filepath.Join(UploadRoot, strings.TrimPrefix(url, prefix)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(data, archive.Bytes()) {
+			if !bytes.Equal(stub.data, archive.Bytes()) {
 				t.Fatal("stored package differs from uploaded bytes")
 			}
 		})

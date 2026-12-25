@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrGameNotFound = errors.New("game not found")
@@ -64,22 +65,44 @@ func (repo *GameRepo) ChangePopularity(ctx context.Context, id uint, change int6
 	return nil
 }
 
+var (
+	ErrPackageNotFound = errors.New("package not found")
+	ErrPackageNotReady = errors.New("package is not ready")
+)
+
 func (repo *GameRepo) CreateGameWithOutbox(
 	ctx context.Context,
 	game *Game,
-	eventType string,
+	packageID uint,
 ) (*OutboxMsg, error) {
 	var msg OutboxMsg
 	//.Transaction(func(tx *gorm.DB) error { ... })是 GORM 提供的事务封装方法
 	//返回nil自动commit，返回error自动rollback
 	err := repo.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 锁住版本记录，让并发发布只能有一个请求创建游戏及发布事件。
+		var version GameVersion
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND author_id = ?", packageID, game.AuthorID).First(&version).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrPackageNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if version.Status != Ready || version.GameID != nil || version.EntryKey == "" {
+			return ErrPackageNotReady
+		}
+		game.CurrentVersionID = &version.ID
+		game.Status = Published
 		if err := tx.Create(game).Error; err != nil {
 			return fmt.Errorf("create game: %w", err)
 		}
 
+		if err := tx.Model(&version).Updates(map[string]any{"game_id": game.ID, "status": Published}).Error; err != nil {
+			return err
+		}
 		msg = OutboxMsg{
 			GameID:    game.ID,
-			EventType: eventType,
+			EventType: EventTypeGamePublished,
 			Status:    OutboxStatusPending,
 		}
 		if err := tx.Create(&msg).Error; err != nil {

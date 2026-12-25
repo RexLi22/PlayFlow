@@ -12,6 +12,7 @@ import (
 	"playflow/internal/middleware/ratelimit"
 	redis2 "playflow/internal/middleware/redis"
 	social2 "playflow/internal/social"
+	"playflow/internal/storage"
 	"playflow/internal/worker"
 	"time"
 
@@ -19,7 +20,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func SetRouter(database *gorm.DB,
+func SetRouter(database *gorm.DB, store *storage.Store,
 	cache *redis2.Client,
 	rmq *rabbitmq.Client,
 	likeMQ *rabbitmq.LikeMQ,
@@ -42,8 +43,9 @@ func SetRouter(database *gorm.DB,
 
 	//设置 multipart 文件解析的内存阈值
 	r.MaxMultipartMemory = 8 << 20
-	//把 /static 映射到上传根目录，让保存的文件能够通过 HTTP 访问
-	r.Static("/static", game.UploadRoot)
+	// 只公开头像和封面，分片及游戏包不允许由主站静态路由访问。
+	r.Static("/static/avatars", game.UploadRoot+"/avatars")
+	r.Static("/static/covers", game.UploadRoot+"/covers")
 
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok"})
@@ -107,8 +109,9 @@ func SetRouter(database *gorm.DB,
 
 	gameRepository := game.NewGameRepo(database)
 	gameService := game.NewGameService(gameRepository, cache)
-	gameHandler := game.NewGameHandler(gameService)
-	chunkHandler := game.NewChunkUploadHandler(cache)
+	packages := &game.Packages{DB: database, Store: store}
+	gameHandler := game.NewGameHandler(gameService, packages)
+	chunkHandler := game.NewChunkUploadHandler(cache, packages)
 
 	gameGroup := r.Group("/game")
 	gameGroup.POST("/listByAuthorID", gameHandler.ListByAuthorID)
@@ -116,6 +119,7 @@ func SetRouter(database *gorm.DB,
 
 	protectedGameGroup := gameGroup.Group("")
 	protectedGameGroup.Use(jwt.JWTAuth(accountRepository, cache))
+	protectedGameGroup.POST("/packageStatus", packages.Status)
 	protectedGameGroup.POST("/uploadGame", gameHandler.UploadGame)
 	protectedGameGroup.POST("/uploadCover", gameHandler.UploadCover)
 	protectedGameGroup.POST("/publish", gameHandler.PublishGame)

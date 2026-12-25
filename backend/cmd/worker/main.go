@@ -14,6 +14,7 @@ import (
 	"playflow/internal/middleware/redis"
 	"playflow/internal/observability"
 	"playflow/internal/social"
+	"playflow/internal/storage"
 	"playflow/internal/worker"
 	"strconv"
 	"syscall"
@@ -135,6 +136,12 @@ func run() error {
 	}
 	defer stop()
 
+	store, err := storage.New()
+	if err != nil {
+		return err
+	}
+	packages := &game.Packages{DB: database, Store: store}
+	go runWorkerWithRetry(ctx, "PackageWorker", conn, func(ch *amqp.Channel) error { return worker.RunPackages(ctx, ch, packages) })
 	go runWorkerWithRetry(ctx, "LikeWorker", conn, func(ch *amqp.Channel) error {
 		return worker.NewLikeWorker(ch, likeService, rabbitmq.LikeQueueName).Run(ctx)
 	})
@@ -228,6 +235,7 @@ func declareTopology(conn *amqp.Connection, withRedis bool) error {
 		queue    string
 		binding  string
 	}{
+		{rabbitmq.JobsExchange, rabbitmq.PackageQueue, rabbitmq.PackageRoute},
 		{"like.events", rabbitmq.LikeQueueName, "like.*"},
 		{"comment.events", rabbitmq.CommentQueueName, "comment.*"},
 		{"social.events", rabbitmq.SocialQueueName, "social.*"},

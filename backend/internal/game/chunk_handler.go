@@ -20,11 +20,12 @@ const sessionTTL = 24 * time.Hour
 var errChunkCacheUnavailable = errors.New("chunk upload requires redis")
 
 type ChunkUploadHandler struct {
-	cache *redis2.Client
+	packages packageUploader
+	cache    *redis2.Client
 }
 
-func NewChunkUploadHandler(cache *redis2.Client) *ChunkUploadHandler {
-	return &ChunkUploadHandler{cache: cache}
+func NewChunkUploadHandler(cache *redis2.Client, packages packageUploader) *ChunkUploadHandler {
+	return &ChunkUploadHandler{cache: cache, packages: packages}
 }
 
 //key:v1:chunk_upload:<uploadID>  value:整个会话 JSON  ttl:24h
@@ -101,6 +102,10 @@ func (h *ChunkUploadHandler) InitChunkUpload(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "only .zip game packages are supported"})
 		return
 	}
+	if req.TotalChunks > 10000 || int64(req.TotalChunks) != 1+(req.FileSize-1)/req.ChunkSize || len(req.FileHash) > 128 {
+		c.JSON(400, gin.H{"error": "invalid chunk parameters"})
+		return
+	}
 	if req.FileSize > MaxGameSize {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "file size exceeds 200MB limit"})
 		return
@@ -159,6 +164,7 @@ func (h *ChunkUploadHandler) UploadChunk(c *gin.Context) {
 		return
 	}
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUploadBodySize)
 	var req UploadChunkRequest
 	if err := c.ShouldBind(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid chunk request"})
@@ -198,6 +204,14 @@ func (h *ChunkUploadHandler) UploadChunk(c *gin.Context) {
 		return
 	}
 
+	expected := session.ChunkSize
+	if req.ChunkIndex == session.TotalChunks-1 {
+		expected = session.FileSize - int64(req.ChunkIndex)*session.ChunkSize
+	}
+	if f.Size != expected {
+		c.JSON(400, gin.H{"error": "unexpected chunk size"})
+		return
+	}
 	chunkFile, err := f.Open()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read chunk"})
@@ -343,63 +357,42 @@ func (h *ChunkUploadHandler) CompleteChunkUpload(c *gin.Context) {
 		return
 	}
 
-	date := time.Now().Format("20060102")
-	relDir := filepath.Join("games", fmt.Sprintf("%d", accountID), date)
-	absDir := filepath.Join(UploadRoot, relDir)
-	if err := os.MkdirAll(absDir, 0o755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create output dir"})
-		return
-	}
-
-	filename, err := randHex(16)
+	tmpDir := filepath.Join(UploadRoot, "tmp", session.UploadID)
+	merged, err := os.CreateTemp("", "playflow-merged-*.zip")
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate filename"})
+		c.JSON(500, gin.H{"error": "cannot create temporary package"})
 		return
 	}
-	filename += gamePackageExt
-	finalPath := filepath.Join(absDir, filename)
-
-	finalFile, err := os.Create(finalPath)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create final file"})
-		return
-	}
-	defer finalFile.Close()
-
-	tmpDir := filepath.Join(UploadRoot, "tmp", req.UploadID)
+	defer os.Remove(merged.Name())
+	defer merged.Close()
+	hash := md5.New()
+	var total int64
 	for i := 0; i < session.TotalChunks; i++ {
-		chunkPath := filepath.Join(tmpDir, fmt.Sprintf("%d", i))
-		cf, err := os.Open(chunkPath)
+		part, err := os.Open(filepath.Join(tmpDir, fmt.Sprint(i)))
 		if err != nil {
-			finalFile.Close()
-			os.Remove(finalPath)
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"error": fmt.Sprintf("chunk %d missing", i),
-			})
+			c.JSON(400, gin.H{"error": "missing chunk"})
 			return
 		}
-
-		_, err = io.Copy(finalFile, cf)
-		cf.Close()
-		if err != nil {
-			finalFile.Close()
-			os.Remove(finalPath)
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to merge chunks"})
+		n, err := io.Copy(io.MultiWriter(merged, hash), io.LimitReader(part, session.FileSize-total+1))
+		part.Close()
+		if err != nil || n > session.FileSize-total {
+			c.JSON(400, gin.H{"error": "invalid chunk data"})
 			return
 		}
+		total += n
 	}
-	finalFile.Close()
-
-	// 清理临时分片与会话
+	if total != session.FileSize || fmt.Sprintf("%x", hash.Sum(nil)) != session.FileHash {
+		c.JSON(400, gin.H{"error": "package size or MD5 mismatch"})
+		return
+	}
+	if _, err := merged.Seek(0, 0); err != nil {
+		c.JSON(500, gin.H{"error": "cannot read package"})
+		return
+	}
+	if !submitPackage(c, h.packages, merged, total) {
+		return
+	}
 	_ = os.RemoveAll(tmpDir)
-	_ = h.cache.Del(c.Request.Context(), h.sessionKey(req.UploadID))
+	_ = h.cache.Del(c.Request.Context(), h.sessionKey(session.UploadID))
 	_ = h.cache.Del(c.Request.Context(), h.hashKey(accountID, session.FileHash))
-
-	urlPath := fmt.Sprintf("/static/games/%d/%s/%s", accountID, date, filename)
-	gameURL := buildAbsoluteURL(c, urlPath)
-
-	c.JSON(http.StatusOK, gin.H{
-		"url":      gameURL,
-		"game_url": gameURL,
-	})
 }

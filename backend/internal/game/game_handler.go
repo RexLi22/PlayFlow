@@ -1,6 +1,7 @@
 package game
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -10,11 +11,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -28,12 +26,16 @@ const (
 	maxUploadBodySize int64 = MaxGameSize + (1 << 20)
 )
 
+type packageUploader interface {
+	Upload(context.Context, uint, io.Reader, int64) (*GameVersion, error)
+}
 type GameHandler struct {
-	service *GameService
+	packages packageUploader
+	service  *GameService
 }
 
-func NewGameHandler(gs *GameService) *GameHandler {
-	return &GameHandler{service: gs}
+func NewGameHandler(gs *GameService, packages packageUploader) *GameHandler {
+	return &GameHandler{service: gs, packages: packages}
 }
 
 func (gh *GameHandler) UploadGame(c *gin.Context) {
@@ -56,42 +58,24 @@ func (gh *GameHandler) UploadGame(c *gin.Context) {
 		return
 	}
 
-	authorDir := strconv.FormatUint(uint64(accountID), 10)
-	dateDir := time.Now().Format("20060102")
-	diskDir := filepath.Join(UploadRoot, "games", authorDir, dateDir)
-
-	if err := os.MkdirAll(diskDir, 0o755); err != nil {
-		log.Printf("create game upload directory: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to save game",
-		})
-		return
-	}
-
-	randomName, err := randHex(10)
+	src, err := file.Open()
 	if err != nil {
-		log.Printf("generate game filename: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate filename"})
+		c.JSON(500, gin.H{"error": "cannot open package"})
 		return
 	}
-	filename := randomName + gamePackageExt
-	diskPath := filepath.Join(diskDir, filename)
+	defer src.Close()
+	submitPackage(c, gh.packages, src, file.Size)
+}
 
-	if err := gh.SaveUploadedFile(file, diskPath); err != nil {
-		log.Printf("save uploaded game: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to save game",
-		})
-		return
+func submitPackage(c *gin.Context, p packageUploader, r io.Reader, size int64) bool {
+	v, err := p.Upload(c.Request.Context(), c.GetUint("accountID"), r, size)
+	if err != nil {
+		log.Printf("submit package: %v", err)
+		c.JSON(503, gin.H{"error": "cannot submit package"})
+		return false
 	}
-
-	urlPath := path.Join("/static", "games", authorDir, dateDir, filename)
-	gameURL := buildAbsoluteURL(c, urlPath)
-
-	c.JSON(http.StatusOK, gin.H{
-		"url":      gameURL,
-		"game_url": gameURL,
-	})
+	c.JSON(http.StatusAccepted, v)
+	return true
 }
 
 func (gh *GameHandler) ReadGameFile(c *gin.Context) (*multipart.FileHeader, bool) {
@@ -221,12 +205,15 @@ func (gh *GameHandler) PublishGame(c *gin.Context) {
 		Username:    username,
 		Title:       req.Title,
 		Description: req.Description,
-		GameURL:     req.GameURL,
 		CoverURL:    req.CoverURL,
 	}
 
-	if err := gh.service.Publish(c.Request.Context(), game); err != nil {
-		if errors.Is(err, ErrInvalidGame) {
+	if err := gh.service.Publish(c.Request.Context(), game, req.PackageID); err != nil {
+		if errors.Is(err, ErrPackageNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "package not found"})
+		} else if errors.Is(err, ErrPackageNotReady) {
+			c.JSON(http.StatusConflict, gin.H{"error": "package is not ready or already published"})
+		} else if errors.Is(err, ErrInvalidGame) {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": err.Error(),
 			})
