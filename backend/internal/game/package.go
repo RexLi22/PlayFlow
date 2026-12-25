@@ -48,7 +48,7 @@ func (p *Packages) Upload(ctx context.Context, author uint, r io.Reader, size in
 	if err != nil {
 		return nil, err
 	}
-	v := &GameVersion{AuthorID: author, Version: 1, FileSize: size, Status: Uploaded,
+	v := &GameVersion{AuthorID: author, FileSize: size, Status: Uploaded,
 		PackageKey: fmt.Sprintf("%d/%s.zip", author, id), ResourcePrefix: "releases/" + id + "/"}
 	v.EntryKey = v.ResourcePrefix + "index.html"
 	if err := p.Store.Put(ctx, storage.Packages, v.PackageKey, r, size, "application/zip"); err != nil {

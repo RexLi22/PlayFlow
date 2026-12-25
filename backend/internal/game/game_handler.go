@@ -273,3 +273,72 @@ func (gh *GameHandler) GetGameDetail(c *gin.Context) {
 
 	c.JSON(http.StatusOK, game)
 }
+
+func (gh *GameHandler) ListVersions(c *gin.Context) {
+	var req struct {
+		GameID uint `json:"game_id" binding:"required"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		c.JSON(400, gin.H{"error": "game_id is required"})
+		return
+	}
+	rows, err := gh.service.listVersions(c.Request.Context(), c.GetUint("accountID"), req.GameID)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	var current uint
+	for _, row := range rows {
+		if row.IsCurrent {
+			current = row.VersionID
+			break
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"game_id": req.GameID, "current_version_id": current, "versions": rows})
+}
+
+func (gh *GameHandler) UpdateVersion(c *gin.Context) {
+	var req struct {
+		GameID    uint `json:"game_id" binding:"required"`
+		PackageID uint `json:"package_id" binding:"required"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		c.JSON(400, gin.H{"error": "game_id and package_id are required"})
+		return
+	}
+	gh.switchVersion(c, req.GameID, req.PackageID, false)
+}
+
+func (gh *GameHandler) RollbackVersion(c *gin.Context) {
+	var req struct {
+		GameID          uint `json:"game_id" binding:"required"`
+		TargetVersionID uint `json:"target_version_id" binding:"required"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		c.JSON(400, gin.H{"error": "game_id and target_version_id are required"})
+		return
+	}
+	gh.switchVersion(c, req.GameID, req.TargetVersionID, true)
+}
+
+func (gh *GameHandler) switchVersion(c *gin.Context, gameID, versionID uint, rollback bool) {
+	ctx := c.Request.Context()
+	v, err := gh.service.switchVersion(ctx, c.GetUint("accountID"), gameID, versionID, rollback)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"game_id": gameID, "current_version_id": v.ID, "version": v.Version})
+}
+
+func versionError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, ErrGameNotFound), errors.Is(err, ErrPackageNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "game or version not found"})
+	case errors.Is(err, ErrPackageNotReady), errors.Is(err, errCurrentVersion):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	default:
+		log.Printf("game version operation: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "game version operation failed"})
+	}
+}

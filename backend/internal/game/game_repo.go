@@ -68,6 +68,7 @@ func (repo *GameRepo) ChangePopularity(ctx context.Context, id uint, change int6
 var (
 	ErrPackageNotFound = errors.New("package not found")
 	ErrPackageNotReady = errors.New("package is not ready")
+	errCurrentVersion  = errors.New("version is already current")
 )
 
 func (repo *GameRepo) CreateGameWithOutbox(
@@ -97,7 +98,7 @@ func (repo *GameRepo) CreateGameWithOutbox(
 			return fmt.Errorf("create game: %w", err)
 		}
 
-		if err := tx.Model(&version).Updates(map[string]any{"game_id": game.ID, "status": Published}).Error; err != nil {
+		if err := tx.Model(&version).Updates(map[string]any{"game_id": game.ID, "version": 1, "status": Published}).Error; err != nil {
 			return err
 		}
 		msg = OutboxMsg{
@@ -177,4 +178,63 @@ func (repo *GameRepo) ListAuthorIDs(ctx context.Context) ([]uint, error) {
 		return nil, err
 	}
 	return ids, nil
+}
+
+// 一次查询同时读取版本列表和当前指针，避免切换时两次读取的结果不一致。
+func (repo *GameRepo) listVersions(ctx context.Context, authorID, gameID uint) ([]versionInfo, error) {
+	var rows []versionInfo
+	err := repo.db.WithContext(ctx).Table("game_versions AS v").
+		Select("v.id AS version_id, v.version, v.file_size, v.created_at, v.id = g.current_version_id AS is_current").
+		Joins("JOIN games AS g ON g.id = v.game_id AND g.author_id = v.author_id").
+		Where("g.id = ? AND g.author_id = ? AND g.status = ? AND v.status = ?", gameID, authorID, Published, Published).
+		Order("v.version DESC").Scan(&rows).Error
+	if err == nil && len(rows) == 0 {
+		return nil, ErrGameNotFound
+	}
+	return rows, err
+}
+
+func (repo *GameRepo) switchVersion(ctx context.Context, authorID, gameID, versionID uint, rollback bool) (GameVersion, error) {
+	var target GameVersion
+	err := repo.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 先锁游戏行，同一游戏的版本分配和指针切换串行完成。
+		lock := clause.Locking{Strength: "UPDATE"}
+		var g Game
+		if err := tx.Clauses(lock).Where("id = ? AND author_id = ? AND status = ? AND current_version_id IS NOT NULL", gameID, authorID, Published).First(&g).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrGameNotFound
+			}
+			return err
+		}
+		query := tx.Clauses(lock).Where("id = ? AND author_id = ?", versionID, authorID)
+		if rollback {
+			query = query.Where("game_id = ? AND status = ?", gameID, Published)
+		}
+		if err := query.First(&target).Error; err != nil {
+			return err
+		}
+		if rollback {
+			if *g.CurrentVersionID == target.ID {
+				return errCurrentVersion
+			}
+		} else {
+			if target.Status != Ready || target.GameID != nil || target.EntryKey == "" {
+				return ErrPackageNotReady
+			}
+			// 回滚不会释放版本号，后续更新从历史最大版本号继续递增。
+			var latest uint
+			if err := tx.Model(&GameVersion{}).Where("game_id = ?", gameID).Select("COALESCE(MAX(version), 0)").Scan(&latest).Error; err != nil {
+				return err
+			}
+			target.Version = latest + 1
+			if err := tx.Model(&target).Updates(map[string]any{"game_id": gameID, "version": target.Version, "status": Published}).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Model(&g).UpdateColumn("current_version_id", target.ID).Error
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return GameVersion{}, ErrPackageNotFound
+	}
+	return target, err
 }

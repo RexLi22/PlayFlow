@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -164,4 +165,26 @@ func (gs *GameService) GetDetail(
 
 func (gs *GameService) ListByAuthorID(ctx context.Context, authorID uint) ([]Game, error) {
 	return gs.repo.ListByAuthorID(ctx, authorID)
+}
+
+func (gs *GameService) listVersions(ctx context.Context, authorID, gameID uint) ([]versionInfo, error) {
+	return gs.repo.listVersions(ctx, authorID, gameID)
+}
+
+func (gs *GameService) switchVersion(ctx context.Context, authorID, gameID, versionID uint, rollback bool) (GameVersion, error) {
+	v, err := gs.repo.switchVersion(ctx, authorID, gameID, versionID, rollback)
+	if err != nil {
+		return GameVersion{}, err
+	}
+	// 详情包含当前版本指针，事务成功后再清理旧值。
+	if cache := gs.cache; cache != nil {
+		cacheCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		for _, key := range []string{cache.Key("game:detail:id=%d", gameID), cache.Key("game:entity:%d", gameID)} {
+			if err := cache.Del(cacheCtx, key); err != nil {
+				log.Printf("invalidate %s: %v", key, err)
+			}
+		}
+	}
+	return v, nil
 }

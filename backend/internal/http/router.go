@@ -126,6 +126,9 @@ func SetRouter(database *gorm.DB, store *storage.Store,
 	protectedGameGroup.POST("/uploadGame", gameHandler.UploadGame)
 	protectedGameGroup.POST("/uploadCover", gameHandler.UploadCover)
 	protectedGameGroup.POST("/publish", gameHandler.PublishGame)
+	protectedGameGroup.POST("/updateVersion", gameHandler.UpdateVersion)
+	protectedGameGroup.POST("/rollbackVersion", gameHandler.RollbackVersion)
+	protectedGameGroup.POST("/listVersions", gameHandler.ListVersions)
 
 	protectedGameGroup.POST("/chunk/init", chunkHandler.InitChunkUpload)
 	protectedGameGroup.POST("/chunk/upload", chunkHandler.UploadChunk)

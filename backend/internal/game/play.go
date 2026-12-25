@@ -21,10 +21,10 @@ type Player struct {
 	Store *storage.Store
 }
 
-// 游玩入口和静态资源都以数据库中当前已发布版本为准，不依赖可能过期的 Feed 缓存。
-func (p *Player) current(c *gin.Context) *gorm.DB {
+// 游戏和版本都必须已发布，直接查询数据库，避免使用过期的 Feed 缓存。
+func (p *Player) publishedVersions(c *gin.Context) *gorm.DB {
 	return p.DB.WithContext(c.Request.Context()).Model(&GameVersion{}).
-		Joins("JOIN games ON games.current_version_id = game_versions.id AND games.id = game_versions.game_id").
+		Joins("JOIN games ON games.id = game_versions.game_id").
 		Where("games.status = ? AND game_versions.status = ?", Published, Published)
 }
 
@@ -37,7 +37,9 @@ func (p *Player) Launch(c *gin.Context) {
 		return
 	}
 	var v GameVersion
-	err := p.current(c).Where("games.id = ?", req.GameID).Take(&v).Error
+	err := p.publishedVersions(c).
+		Where("games.id = ? AND games.current_version_id = game_versions.id", req.GameID).
+		Take(&v).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		c.JSON(404, gin.H{"error": "game is not available"})
 		return
@@ -84,7 +86,8 @@ func (p *Player) Resource(c *gin.Context) {
 		return
 	}
 	var count int64
-	if err := p.current(c).Where("game_versions.resource_prefix = ?", prefix).Count(&count).Error; err != nil {
+	// 旧页面仍按原版本目录加载资源，更新和回滚都不影响正在进行的游戏。
+	if err := p.publishedVersions(c).Where("game_versions.resource_prefix = ?", prefix).Count(&count).Error; err != nil {
 		c.Status(503)
 		return
 	}

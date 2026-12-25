@@ -51,3 +51,11 @@ type ListByAuthorIDRequest struct {
 type GetGameDetailRequest struct {
 	ID uint `json:"id"`
 }
+
+type versionInfo struct {
+	VersionID uint      `json:"version_id"`
+	Version   uint      `json:"version"`
+	FileSize  int64     `json:"file_size"`
+	CreatedAt time.Time `json:"created_at"`
+	IsCurrent bool      `json:"is_current"`
+}

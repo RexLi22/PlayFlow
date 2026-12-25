@@ -63,6 +63,7 @@ def run():
         z.writestr("index.html", '<html><script src="assets/main.js"></script></html>')
         z.writestr("assets/main.js", 'document.title="Ready"')
         z.writestr("assets/data.json", '{"value":2}')
+        z.writestr("assets/level2.json", '{"version":1}')
     payload = buf.getvalue()
 
     def package(d):
@@ -242,6 +243,103 @@ def run():
     )
     print("PASS unlike + delete comment")
     eventually(counters, lambda pair: pair == (8, 7))
+
+    # 已有作品是 V1。用不同的入口内容验证切换后真正加载的游戏版本。
+    def new_package(label):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("index.html", f"<html>{label}</html>")
+            z.writestr("assets/main.js", f'document.title="{label}"')
+            z.writestr("assets/level2.json", '{"version":2}')
+        return package(
+            api(
+                "/game/uploadGame",
+                {},
+                a,
+                {"file": ("update.zip", archive.getvalue())},
+                202,
+            )
+        )
+
+    def check_versions(current, ordered):
+        result = api("/game/listVersions", ref, a)
+        assert result["current_version_id"] == current
+        rows = result["versions"]
+        assert [(r["version"], r["version_id"]) for r in rows] == ordered
+        assert [r["version_id"] for r in rows if r["is_current"]] == [current]
+        assert api("/game/getDetail", {"id": gid})["current_version_id"] == current
+
+    v1 = second["package_id"]
+    v2 = new_package("version two")["package_id"]
+    v3 = first["package_id"]
+    update = dict(ref, package_id=v2)
+    rollback = dict(ref, target_version_id=v1)
+    check_versions(v1, [(1, v1)])
+    api("/game/listVersions", ref, code=401)
+    api("/game/listVersions", ref, b, code=404)
+    api("/game/updateVersion", update, b, code=404)
+    api("/game/updateVersion", dict(ref, package_id=bad["package_id"]), a, code=409)
+    api("/game/rollbackVersion", dict(ref, target_version_id=v2), a, code=404)
+
+    def update_once(_):
+        return conn.post(
+            url + "/game/updateVersion",
+            json=update,
+            headers={"Authorization": "Bearer " + a["token"]},
+            timeout=8,
+        )
+
+    with ThreadPoolExecutor(2) as pool:
+        changes = list(pool.map(update_once, range(2)))
+    assert sorted(r.status_code for r in changes) == [200, 409], [
+        r.text for r in changes
+    ]
+    check_versions(v2, [(2, v2), (1, v1)])
+    assert counters() == (8, 7)
+    current = api("/game/play", ref)
+    assert current["version"] == 2
+    assert conn.get(current["entry_url"], timeout=6).text == "<html>version two</html>"
+    v2_base = current["entry_url"].split("index.html?")[0]
+    assert v2_base != base
+
+    # 模拟旧页面在版本切换后才第一次请求第二关资源，确保读取的是原版本。
+    def check_history(prefix, version, title):
+        level = conn.get(prefix + "assets/level2.json", timeout=6)
+        assert level.status_code == 200, (version, level.status_code)
+        assert level.json() == {"version": version}
+        assert (
+            conn.get(prefix + "assets/main.js", timeout=6).text
+            == f'document.title="{title}"'
+        )
+        assert conn.get(prefix + "index.html", timeout=6).status_code == 403
+
+    check_history(base, 1, "Ready")
+
+    # 同一作者的另一款游戏也不能作为本游戏的回滚目标。
+    other = api("/game/publish", dict(pub, **new_package("other game")), a)
+    api(
+        "/game/rollbackVersion",
+        dict(ref, target_version_id=other["current_version_id"]),
+        a,
+        code=404,
+    )
+    api("/game/rollbackVersion", rollback, b, code=404)
+    assert api("/game/rollbackVersion", rollback, a)["version"] == 1
+    api("/game/rollbackVersion", rollback, a, code=409)
+    check_versions(v1, [(2, v2), (1, v1)])
+    restored = api("/game/play", ref)
+    assert restored["version"] == 1 and restored["entry_url"].startswith(base)
+    assert conn.get(restored["entry_url"], timeout=6).content == page.content
+    check_history(v2_base, 2, "version two")
+
+    assert api("/game/updateVersion", dict(ref, package_id=v3), a)["version"] == 3
+    check_versions(v3, [(3, v3), (2, v2), (1, v1)])
+    assert api("/game/play", ref)["version"] == 3
+    check_history(base, 1, "Ready")
+    check_history(v2_base, 2, "version two")
+    print("PASS historical assets after update and rollback, unsigned HTML denied")
+    eventually(counters, lambda pair: pair == (11, 7))
+    print("PASS V1 -> V2 -> V1 -> V3, ownership, duplicate update and rollback")
 
 
 if __name__ == "__main__":
