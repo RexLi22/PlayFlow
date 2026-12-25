@@ -36,7 +36,7 @@ func (s *LikeService) Like(ctx context.Context, accountID, gameID uint) (*LikeRe
 	}
 
 	redisEnqueued := false
-	if s.popularityMQ != nil && s.popularityMQ.Update(ctx, gameID, 1) == nil {
+	if s.popularityMQ != nil && s.popularityMQ.Update(ctx, gameID, LikeHeat) == nil {
 		redisEnqueued = true
 	}
 
@@ -54,7 +54,7 @@ func (s *LikeService) Like(ctx context.Context, accountID, gameID uint) (*LikeRe
 
 	// 热度入队失败：当场更新 Redis
 	if !redisEnqueued {
-		UpdatePopularityCache(ctx, s.cache, gameID, 1)
+		UpdatePopularityCache(ctx, s.cache, gameID, LikeHeat)
 	}
 
 	return &LikeResponse{Liked: true, Queued: mysqlEnqueued}, nil
@@ -74,7 +74,7 @@ func (s *LikeService) Unlike(ctx context.Context, accountID, gameID uint) (*Like
 	}
 
 	redisEnqueued := false
-	if s.popularityMQ != nil && s.popularityMQ.Update(ctx, gameID, -1) == nil {
+	if s.popularityMQ != nil && s.popularityMQ.Update(ctx, gameID, -LikeHeat) == nil {
 		redisEnqueued = true
 	}
 
@@ -90,7 +90,7 @@ func (s *LikeService) Unlike(ctx context.Context, accountID, gameID uint) (*Like
 	}
 
 	if !redisEnqueued {
-		UpdatePopularityCache(ctx, s.cache, gameID, -1)
+		UpdatePopularityCache(ctx, s.cache, gameID, -LikeHeat)
 	}
 
 	return &LikeResponse{Liked: false, Queued: mysqlEnqueued}, nil

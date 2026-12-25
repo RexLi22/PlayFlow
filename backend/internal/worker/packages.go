@@ -8,9 +8,20 @@ import (
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
+	"gorm.io/gorm"
 	"playflow/internal/game"
 	"playflow/internal/middleware/rabbitmq"
+	cacheclient "playflow/internal/middleware/redis"
 )
+
+func RunLaunches(ctx context.Context, ch *amqp.Channel, db *gorm.DB, cache *cacheclient.Client) error {
+	return runJobs(ctx, ch, rabbitmq.LaunchQueue, func(msg game.OutboxMsg) error {
+		if msg.EventType != game.EventLaunch || msg.GameID == 0 {
+			return errInvalidJob
+		}
+		return game.ApplyLaunch(ctx, db, cache, msg.ID)
+	})
+}
 
 func RunPackages(ctx context.Context, ch *amqp.Channel, packages *game.Packages) error {
 	return runJobs(ctx, ch, rabbitmq.PackageQueue, func(msg game.OutboxMsg) error {

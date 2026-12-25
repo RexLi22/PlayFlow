@@ -34,7 +34,7 @@ func CloseDB(db *gorm.DB) error {
 }
 
 func AutoMigrate(db *gorm.DB) error {
-	return db.AutoMigrate(&account.Account{}, &game.Game{}, &game.GameVersion{}, &game.OutboxMsg{},
+	return db.AutoMigrate(&account.Account{}, &game.Game{}, &game.GameVersion{}, &game.GamePlayCooldown{}, &game.OutboxMsg{},
 		&game.Like{}, &game.Comment{}, &game.Notification{}, &social.Social{},
 		&game.GameTag{}, &game.Tag{}, &message.Message{})
 }

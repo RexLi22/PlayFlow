@@ -50,6 +50,8 @@ func StartOutboxPoller(db *gorm.DB, tmq *rabbitmq.TimelineMQ) {
 				switch msg.EventType {
 				case game.EventTypeGamePublished:
 					err = tmq.PublishGame(context.Background(), msg.GameID, msg.CreateTime)
+				case game.EventLaunch:
+					err = tmq.PublishConfirmed(context.Background(), rabbitmq.JobsExchange, rabbitmq.LaunchRoute, msg)
 				case game.EventPackageUploaded:
 					err = tmq.PublishConfirmed(context.Background(), rabbitmq.JobsExchange, rabbitmq.PackageRoute, msg)
 				default:

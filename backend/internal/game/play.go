@@ -2,9 +2,11 @@ package game
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"path"
+	cacheclient "playflow/internal/middleware/redis"
 	"regexp"
 	"strings"
 
@@ -14,6 +16,7 @@ import (
 )
 
 type Player struct {
+	Cache *cacheclient.Client
 	DB    *gorm.DB
 	Store *storage.Store
 }
@@ -47,6 +50,10 @@ func (p *Player) Launch(c *gin.Context) {
 	if err != nil {
 		c.JSON(503, gin.H{"error": "cannot sign game entry"})
 		return
+	}
+	// 统计异常不能阻止玩家获取已签发的入口。
+	if err := p.recordLaunch(c.Request.Context(), req.GameID, c.GetUint("accountID")); err != nil {
+		log.Printf("record launch for game %d: %v", req.GameID, err)
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"game_id": req.GameID, "version": v.Version, "entry_url": entry.String(), "expires_in": int(storage.EntryTTL.Seconds())})

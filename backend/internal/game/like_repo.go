@@ -39,7 +39,7 @@ func (repo *LikeRepo) LikeGame(ctx context.Context, accountID, gameID uint) (cha
 		return tx.Model(&Game{}).Where("id = ?", gameID).
 			UpdateColumns(map[string]any{
 				"likes_count": gorm.Expr("likes_count + 1"),
-				"popularity":  gorm.Expr("popularity + 1"),
+				"popularity":  gorm.Expr("popularity + ?", LikeHeat),
 			}).Error
 	})
 	if err != nil {
@@ -63,7 +63,7 @@ func (repo *LikeRepo) UnlikeGame(ctx context.Context, accountID, gameID uint) (c
 		return tx.Model(&Game{}).Where("id = ?", gameID).
 			UpdateColumns(map[string]any{
 				"likes_count": gorm.Expr("GREATEST(likes_count - 1, 0)"),
-				"popularity":  gorm.Expr("GREATEST(popularity - 1, 0)"),
+				"popularity":  gorm.Expr("GREATEST(popularity - ?, 0)", LikeHeat),
 			}).Error
 	})
 	if err != nil {

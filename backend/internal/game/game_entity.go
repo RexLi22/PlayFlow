@@ -3,6 +3,7 @@ package game
 import "time"
 
 type Game struct {
+	PlayCount   int64  `gorm:"not null;default:0" json:"play_count"`
 	ID          uint   `gorm:"primaryKey;index:idx_create_time_id,priority:2" json:"id"`
 	AuthorID    uint   `gorm:"index;not null" json:"author_id"`
 	Username    string `gorm:"type:varchar(255);not null" json:"username"`
@@ -26,12 +27,14 @@ const (
 )
 
 type OutboxMsg struct {
-	PackageID  uint      `gorm:"not null;default:0" json:"package_id,omitempty"`
-	ID         uint      `gorm:"primaryKey" json:"id"`
-	GameID     uint      `gorm:"index;not null" json:"game_id"`
-	EventType  string    `gorm:"type:varchar(64);not null" json:"event_type"`
-	Status     string    `gorm:"type:varchar(32);not null;index" json:"status"`
-	CreateTime time.Time `gorm:"autoCreateTime" json:"create_time"`
+	AppliedAt  *time.Time `json:"-"`
+	HeatDelta  int64      `gorm:"not null;default:0" json:"heat_delta,omitempty"`
+	PackageID  uint       `gorm:"not null;default:0" json:"package_id,omitempty"`
+	ID         uint       `gorm:"primaryKey" json:"id"`
+	GameID     uint       `gorm:"index;not null" json:"game_id"`
+	EventType  string     `gorm:"type:varchar(64);not null" json:"event_type"`
+	Status     string     `gorm:"type:varchar(32);not null;index" json:"status"`
+	CreateTime time.Time  `gorm:"autoCreateTime" json:"create_time"`
 }
 
 type PublishGameRequest struct {

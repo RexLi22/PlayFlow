@@ -10,6 +10,8 @@ import (
 )
 
 const (
+	LaunchQueue        = "game.launch.queue"
+	LaunchRoute        = "launch.record"
 	JobsExchange       = "game.jobs"
 	PackageQueue       = "game.package.queue"
 	PackageRoute       = "package.process"
@@ -52,6 +54,10 @@ func NewTimelineMQ(base *Client) (*TimelineMQ, error) {
 		return nil, err
 	}
 	if err := DeclareTopic(ch, JobsExchange, PackageQueue, PackageRoute); err != nil {
+		ch.Close()
+		return nil, err
+	}
+	if err := DeclareTopic(ch, JobsExchange, LaunchQueue, LaunchRoute); err != nil {
 		ch.Close()
 		return nil, err
 	}

@@ -172,6 +172,23 @@ def run():
     unknown = base.split("releases/")[0] + "releases/" + "0" * 32 + "/main.js"
     assert conn.get(unknown, timeout=6).status_code == 403
     print("PASS signed launch, public JS and JSON")
+
+    # 游客签发一次入口，只计启动次数。两个登录玩家各自有独立的滚动冷却期。
+    def counters():
+        rows = api("/game/listByAuthorID", {"author_id": a["account_id"]})
+        row = next(g for g in rows if g["id"] == gid)
+        return row["play_count"], row["popularity"]
+
+    eventually(counters, lambda pair: pair == (1, 0))
+    with ThreadPoolExecutor(6) as pool:
+        starts = list(
+            pool.map(lambda _: api("/game/play", {"game_id": gid}, b), range(6))
+        )
+    assert all(item["game_id"] == gid for item in starts)
+    eventually(counters, lambda pair: pair == (7, 1))
+    api("/game/play", {"game_id": gid}, a)
+    eventually(counters, lambda pair: pair == (8, 2))
+    print("PASS guest, concurrent launches, per-account cooldown")
     assert "game_url" not in api("/game/getDetail", dict(id=gid))
     assert any(
         g["id"] == gid
@@ -210,6 +227,7 @@ def run():
     hot = api("/feed/listByPopularity", {"limit": 20}, b)["game_list"]
     assert hot and all("game_url" not in g for g in hot)
     print("PASS queued game like + comment + popularity")
+    eventually(counters, lambda pair: pair == (8, 10))
     eventually(
         lambda: api("/notification/list", {}, a)["notifications"],
         lambda d: {"like", "comment"}
@@ -223,6 +241,7 @@ def run():
         lambda: api("/like/isLiked", ref, b, method="GET"), lambda d: not d["is_liked"]
     )
     print("PASS unlike + delete comment")
+    eventually(counters, lambda pair: pair == (8, 7))
 
 
 if __name__ == "__main__":

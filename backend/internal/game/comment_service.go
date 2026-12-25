@@ -61,7 +61,7 @@ func (s *CommentService) Publish(ctx context.Context, comment *Comment) error {
 	}
 
 	redisEnqueued := false
-	if s.popularityMQ != nil && s.popularityMQ.Update(ctx, comment.GameID, 1) == nil {
+	if s.popularityMQ != nil && s.popularityMQ.Update(ctx, comment.GameID, CommentHeat) == nil {
 		redisEnqueued = true
 	}
 
@@ -82,14 +82,14 @@ func (s *CommentService) Publish(ctx context.Context, comment *Comment) error {
 				return fmt.Errorf("create comment: %w", err)
 			}
 			return tx.Model(&Game{}).Where("id = ?", comment.GameID).
-				UpdateColumn("popularity", gorm.Expr("popularity + 1")).Error
+				UpdateColumn("popularity", gorm.Expr("popularity + ?", CommentHeat)).Error
 		}); err != nil {
 			return err
 		}
 	}
 
 	if !redisEnqueued {
-		UpdatePopularityCache(ctx, s.cache, comment.GameID, 1)
+		UpdatePopularityCache(ctx, s.cache, comment.GameID, CommentHeat)
 	}
 	s.notifyMentions(ctx, comment)
 	return nil

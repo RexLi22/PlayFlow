@@ -141,6 +141,7 @@ func run() error {
 		return err
 	}
 	packages := &game.Packages{DB: database, Store: store}
+	go runWorkerWithRetry(ctx, "LaunchWorker", conn, func(ch *amqp.Channel) error { return worker.RunLaunches(ctx, ch, database, cache) })
 	go runWorkerWithRetry(ctx, "PackageWorker", conn, func(ch *amqp.Channel) error { return worker.RunPackages(ctx, ch, packages) })
 	go runWorkerWithRetry(ctx, "LikeWorker", conn, func(ch *amqp.Channel) error {
 		return worker.NewLikeWorker(ch, likeService, rabbitmq.LikeQueueName).Run(ctx)
@@ -235,6 +236,7 @@ func declareTopology(conn *amqp.Connection, withRedis bool) error {
 		queue    string
 		binding  string
 	}{
+		{rabbitmq.JobsExchange, rabbitmq.LaunchQueue, rabbitmq.LaunchRoute},
 		{rabbitmq.JobsExchange, rabbitmq.PackageQueue, rabbitmq.PackageRoute},
 		{"like.events", rabbitmq.LikeQueueName, "like.*"},
 		{"comment.events", rabbitmq.CommentQueueName, "comment.*"},

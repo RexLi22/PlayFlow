@@ -1,5 +1,7 @@
 {
   "Replace": {
+    "internal/game/launch_heat_test.go": "../tests/game/launch_heat_test.go",
+    "internal/middleware/redis/launch_test.go": "../tests/redis/launch_test.go",
     "internal/game/play_test.go": "../tests/game/play_test.go",
     "internal/game/archive_test.go": "../tests/game/archive_test.go",
     "internal/storage/minio_test.go": "../tests/storage/minio_test.go",

@@ -14,7 +14,7 @@ import (
 	"playflow/internal/middleware/rabbitmq"
 )
 
-// CommentWorker 消费评论发表/删除事件，把评论落到 MySQL 并给游戏热度 +1。
+// CommentWorker 消费评论发表/删除事件，把评论落到 MySQL 并给游戏增加评论热度。
 type CommentWorker struct {
 	ch       *amqp.Channel
 	comments *game.CommentRepo
@@ -130,7 +130,7 @@ func (w *CommentWorker) applyPublish(ctx context.Context, event *rabbitmq.Commen
 	if err := w.comments.CreateComment(ctx, comment); err != nil {
 		return err
 	}
-	return w.games.ChangePopularity(ctx, event.GameID, 1)
+	return w.games.ChangePopularity(ctx, event.GameID, game.CommentHeat)
 }
 
 func (w *CommentWorker) applyDelete(ctx context.Context, event *rabbitmq.CommentEvent) error {
