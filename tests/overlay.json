@@ -1,5 +1,6 @@
 {
   "Replace": {
+    "internal/game/play_test.go": "../tests/game/play_test.go",
     "internal/game/archive_test.go": "../tests/game/archive_test.go",
     "internal/storage/minio_test.go": "../tests/storage/minio_test.go",
     "internal/feed/feed_service_test.go": "../tests/feed/feed_service_test.go",

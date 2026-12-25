@@ -1,0 +1,97 @@
+package game
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"playflow/internal/storage"
+)
+
+type Player struct {
+	DB    *gorm.DB
+	Store *storage.Store
+}
+
+// 游玩入口和静态资源都以数据库中当前已发布版本为准，不依赖可能过期的 Feed 缓存。
+func (p *Player) current(c *gin.Context) *gorm.DB {
+	return p.DB.WithContext(c.Request.Context()).Model(&GameVersion{}).
+		Joins("JOIN games ON games.current_version_id = game_versions.id AND games.id = game_versions.game_id").
+		Where("games.status = ? AND game_versions.status = ?", Published, Published)
+}
+
+func (p *Player) Launch(c *gin.Context) {
+	var req struct {
+		GameID uint `json:"game_id" binding:"required"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		c.JSON(400, gin.H{"error": "game_id is required"})
+		return
+	}
+	var v GameVersion
+	err := p.current(c).Where("games.id = ?", req.GameID).Take(&v).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(404, gin.H{"error": "game is not available"})
+		return
+	}
+	if err != nil || v.EntryKey != v.ResourcePrefix+"index.html" || !releasePrefix.MatchString(v.ResourcePrefix) {
+		c.JSON(503, gin.H{"error": "game entry unavailable"})
+		return
+	}
+	entry, err := p.Store.Sign(c.Request.Context(), v.EntryKey)
+	if err != nil {
+		c.JSON(503, gin.H{"error": "cannot sign game entry"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"game_id": req.GameID, "version": v.Version, "entry_url": entry.String(), "expires_in": int(storage.EntryTTL.Seconds())})
+}
+
+var releasePrefix = regexp.MustCompile("^releases/[0-9a-f]{32}/$")
+
+// 只为已发布的配套文件提供内部读取路径。入口 HTML 永远不能走匿名资源通道。
+func publicAsset(uri string) (string, string, bool) {
+	u, err := url.ParseRequestURI(uri)
+	if err != nil || !strings.HasPrefix(u.Path, "/games/releases/") || path.Clean(u.Path) != u.Path || strings.ContainsAny(u.Path, "\\%?#\x00\r\n") {
+		return "", "", false
+	}
+	key := strings.TrimPrefix(u.Path, "/games/")
+	parts := strings.SplitN(key, "/", 3)
+	if len(parts) != 3 {
+		return "", "", false
+	}
+	prefix := "releases/" + parts[1] + "/"
+	ext := strings.ToLower(path.Ext(key))
+	return key, prefix, releasePrefix.MatchString(prefix) && ext != ".html" && mimeTypes[ext] != ""
+}
+
+func (p *Player) Resource(c *gin.Context) {
+	key, prefix, ok := publicAsset(c.GetHeader("X-Asset-URI"))
+	if !ok {
+		c.Status(403)
+		return
+	}
+	var count int64
+	if err := p.current(c).Where("game_versions.resource_prefix = ?", prefix).Count(&count).Error; err != nil {
+		c.Status(503)
+		return
+	}
+	if count != 1 {
+		c.Status(403)
+		return
+	}
+	signed, err := p.Store.Sign(c.Request.Context(), key)
+	if err != nil {
+		c.Status(503)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("X-Asset-Path", signed.RequestURI())
+	c.Header("X-Asset-Host", signed.Host)
+	c.Status(204)
+}

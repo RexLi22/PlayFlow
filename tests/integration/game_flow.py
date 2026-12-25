@@ -151,6 +151,27 @@ def run():
     ), game
     assert api("/game/packageStatus", second, a)["status"] == "PUBLISHED"
     gid = game["id"]
+    api("/game/play", {"game_id": 999999999}, code=404)
+    launch = api("/game/play", {"game_id": gid})
+    entry = launch["entry_url"]
+    base = entry.split("index.html?")[0]
+    assert launch["expires_in"] == 300 and launch["version"] == 1
+    assert conn.get(base + "index.html", timeout=6).status_code == 403
+    page = conn.get(entry, timeout=6)
+    assert (
+        page.status_code == 200
+        and "sandbox allow-scripts" in page.headers["Content-Security-Policy"]
+    )
+    script = conn.get(base + "assets/main.js", timeout=6)
+    assert script.status_code == 200 and "document.title" in script.text, (
+        script.status_code,
+        script.text[:150],
+    )
+    assert conn.get(base + "assets/data.json?v=1", timeout=6).json() == {"value": 2}
+    assert conn.get(base + "assets/other.html", timeout=6).status_code == 403
+    unknown = base.split("releases/")[0] + "releases/" + "0" * 32 + "/main.js"
+    assert conn.get(unknown, timeout=6).status_code == 403
+    print("PASS signed launch, public JS and JSON")
     assert "game_url" not in api("/game/getDetail", dict(id=gid))
     assert any(
         g["id"] == gid

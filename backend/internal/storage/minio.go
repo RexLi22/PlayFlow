@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -84,7 +85,7 @@ func (s *Store) Remove(ctx context.Context, bucket, key string) error {
 	return s.client.RemoveObject(ctx, bucket, key, minio.RemoveObjectOptions{})
 }
 func (s *Store) Sign(ctx context.Context, key string) (*url.URL, error) {
-	if !strings.HasPrefix(key, "releases/") || strings.Contains(key, "..") {
+	if !strings.HasPrefix(key, "releases/") || path.Clean(key) != key {
 		return nil, errors.New("invalid resource path")
 	}
 	return s.signer.PresignedGetObject(ctx, Games, key, EntryTTL, nil)
