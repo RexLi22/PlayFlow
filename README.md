@@ -71,4 +71,4 @@ go -C backend run ./cmd/worker
 
 MySQL 在同一事务中保存冷却状态和 Outbox 事件。Worker 按事件 ID 更新启动次数及累计热度，Redis 使用 Lua 去重并更新事件所在分钟。统计写入失败会记录日志，仍返回已签发的入口。RabbitMQ 离线时已落库事件保持待投递，恢复后如连接已断开，重启 API 和 Worker 继续投递和消费。
 
-测试和验收步骤见 [tests/README.md](tests/README.md)。另有[本地压测报告](docs/load-test.md)和[压测复现说明](tests/load/README.md)。
+测试和验收步骤见 [tests/README.md](tests/README.md)。另有[本地压测报告](docs/load-test.md)、[MySQL 连接池对照实验](docs/mysql-pool-comparison.md)和[压测复现说明](tests/load/README.md)。

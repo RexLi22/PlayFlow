@@ -20,6 +20,7 @@ type plan struct {
 	Case                    string
 	Clients, Seconds, Count int
 	Asset                   string
+	AsOf                    int64
 }
 
 var data = bytes.Repeat([]byte("0123456789abcdef"), 4096)
@@ -73,6 +74,10 @@ func main() {
 		addr, body = api+"/game/getDetail", `{"id":1}`
 	case "hot":
 		addr = api + "/feed/listByPopularity"
+		// 连接池对照实验固定同一份快照，避免测量跨分钟时触发重建。
+		if p.AsOf > 0 {
+			body = fmt.Sprintf(`{"limit":20,"as_of":%d}`, p.AsOf)
+		}
 	case "launch":
 		addr, body = api+"/game/play", `{"game_id":1}`
 	case "asset":
@@ -120,7 +125,13 @@ func main() {
 				case r.StatusCode != 200:
 					failures[id][fmt.Sprint(r.StatusCode)]++
 				case !valid(p.Case, b):
-					failures[id]["payload"]++
+					// 热榜回退也会返回 200，单独统计以区分榜单回退与内容异常。
+					var result page
+					if p.Case == "hot" && json.Unmarshal(b, &result) == nil && result.AsOf == 0 && len(result.Games) > 0 {
+						failures[id]["hot_fallback"]++
+					} else {
+						failures[id]["payload"]++
+					}
 				default:
 					samples[id] = append(samples[id], ms)
 					totals[id] += int64(len(b))

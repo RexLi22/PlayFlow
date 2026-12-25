@@ -57,6 +57,9 @@ func run() error {
 			log.Printf("failed to close database: %v", err)
 		}
 	}()
+	if err := db.ConfigureAPIPool(database); err != nil {
+		return fmt.Errorf("配置 API 的 MySQL 连接池失败: %w", err)
+	}
 
 	log.Printf(
 		"MySQL connected: %s:%d/%s",

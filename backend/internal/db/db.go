@@ -24,6 +24,18 @@ func NewDB(cfg config.DatabaseConfig) (*gorm.DB, error) {
 	return db, nil
 }
 
+// ConfigureAPIPool 只调整 API 的连接池，让并发高峰后归还的连接都能被复用。
+func ConfigureAPIPool(database *gorm.DB) error {
+	pool, err := database.DB()
+	if err != nil {
+		return err
+	}
+	const maxConnections = 32
+	pool.SetMaxOpenConns(maxConnections)
+	pool.SetMaxIdleConns(maxConnections)
+	return nil
+}
+
 func CloseDB(db *gorm.DB) error {
 	//对象：sqlDB。用途：底层连接池，可执行 Ping、Close 等操作
 	sqlDB, err := db.DB()

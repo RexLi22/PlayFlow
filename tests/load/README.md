@@ -37,8 +37,25 @@ python -u tests/load/run.py --hot
 
 ## 数据字段
 
-- `success` 仅包含状态码 200 且内容通过校验的请求。`errors` 区分 HTTP 状态码、网络异常、读失败和响应内容不符。对热榜，走 MySQL 回退且 `as_of=0` 也算内容不符。
+- `success` 仅包含状态码 200 且内容通过校验的请求。`errors` 区分 HTTP 状态码、网络异常、读失败和响应内容不符。热榜回退到 MySQL 时返回非空列表且 `as_of=0`，仍算校验失败。采用 C 组后，压测客户端将这类响应从 `payload` 中拆出，单列为 `hot_fallback`。
 - `elapsed` 单位为秒，`rps` 是成功数除以实测时间。延迟单位为毫秒，分位数取成功样本排序后第 ⌈n×p⌉ 个。客户端在下一次请求前校验响应，校验耗时计入吞吐量分母。
 - `selects`、`redis_ops` 和 `mysql_connections` 分别来自 MySQL 的 Com_select、Redis 的 total_commands_processed 和 MySQL 的 Connections 计数差。包含轮询、采集等背景流量。首轮未采集建连次数。`api_cpu_seconds` 是 API 进程的用户态与内核态 CPU 时间之和。
 - 启动的 `immediate` 和 `final` 依次表示启动计数增量、Outbox 启动事件增量、已应用事件增量。`drain` 是 HTTP 批次完成后等三项追平的观测秒数，约每 100 毫秒采样一次。混合场景最多等 45 秒。
 - 使用结束后，仅在确认不再需要本次测试数据时运行 `docker compose -p pf-bench-18765 down --volumes`。此命令删除该独立项目的临时数据卷。
+
+## MySQL 连接池 A/B/C 对照
+
+[实验报告](../../docs/mysql-pool-comparison.md) · [逐档原始数据](results/mysql-pool.jsonl)
+
+沿用本文开头的环境和 Python 依赖。请使用空的 `pf-bench-18765` 测试卷，除上述端口外保留本机端口 18766。实验会在临时目录构造 Go 构建覆盖，只在测试 API 中开启回环地址的 DB.Stats 采样服务。直接从仓库根目录运行以下命令即可，无需先跑上一轮基线。
+
+```powershell
+docker compose -p pf-bench-18765 up -d --wait --wait-timeout 120 minio game-assets mysql redis rabbitmq
+New-Item -ItemType Directory -Force backend/.run | Out-Null
+go -C backend build -o .run/worker.exe ./cmd/worker
+python -B -u tests/load/pool_compare.py
+```
+
+默认执行 9 个独立窗口。也可以指定子集，例如 `python -B -u tests/load/pool_compare.py A-hot64 B-hot64 C-hot64`。A 使用标准库默认参数，B 仅设置最大空闲 32，C 同时设置最大打开和空闲各 32。每个场景重启 API。脚本在开始前用 Windows netstat 统计到本机 3307 的 TIME_WAIT，每 6 秒检查一次，低于 300 才继续，等待超过 5 分钟则中止。
+
+结果逐行追加到 `backend/.run/pool.jsonl`，包含预热结果、测量指标及采样。每次对比前先检查该文件是否包含旧实验。每行中 `time_wait` 依次为预热前、正式测量前后读数，`samples` 每项依次为相对秒数、打开数、使用中、空闲数。连接池累计变化量见 `delta`，其中 `WaitDuration` 的单位为纳秒。MySQL 全局指标包含后台负载。保存结果后按上文清理本轮专用测试卷。

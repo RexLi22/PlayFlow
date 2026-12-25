@@ -55,7 +55,7 @@ def check_stack():
             raise RuntimeError("压测端口归属不符")
 
 
-def start(tmp, exe, cache):
+def start(tmp, exe, cache, *, pool_group=None):
     cfg = tmp / (exe + ".yaml")
     text = (ROOT / "backend/configs/config.yaml").read_text(encoding="utf8")
     text = text.replace("port: 8080", "port: 18765").replace(
@@ -74,6 +74,8 @@ def start(tmp, exe, cache):
         MINIO_INTERNAL_ORIGIN="http://127.0.0.1:19000",
         GAME_ASSET_ORIGIN="http://127.0.0.1:8081",
     )
+    if pool_group is not None:
+        env["PLAYFLOW_POOL_GROUP"] = pool_group
     with (BIN / (exe + ".log")).open("ab") as logs:
         p = subprocess.Popen(
             [str(BIN / (exe + ".exe"))], env=env, cwd=tmp, stdout=logs, stderr=logs
