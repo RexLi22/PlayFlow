@@ -1,5 +1,7 @@
 # PlayFlow 后端测试
 
+系统性压测见[实测报告](../docs/load-test.md)和[复现说明](load/README.md)。
+
 在仓库根目录执行
 
 ```sh
