@@ -2,19 +2,34 @@
 
 Vue 3 前端位于 `frontend/`。Go API 接收已构建的 HTML5 游戏 ZIP，Worker 校验并保存资源。发布后，浏览器从独立的 Nginx 服务加载游戏。
 
-## 本地运行
+## Docker 部署
 
-从仓库根目录复制 `backend/.env.example` 到 `backend/.env`，已有配置请合并。将 `JWT_SECRET` 设为至少 32 字节的随机密钥，设置自己的 MinIO 用户和密码。开发环境默认端口只绑定回环地址。
+需要 Docker 和支持 `--wait` 的 Compose v2 或更高版本。首次构建需要联网，无需在宿主机安装 Go 或 Node.js。
+
+首次启动前，将 `backend/.env.example` 复制为 `backend/.env`，已有配置请保留。将 `JWT_SECRET` 设为至少 32 字节的随机密钥，并配置 MinIO 用户名和密码。在仓库根目录运行以下命令。
 
 ```sh
-docker compose --env-file backend/.env up -d --build
+docker compose --env-file backend/.env up -d --build --wait --wait-timeout 180
 ```
 
-要一并启动前端，在上述命令的 `up` 前加 `--profile web`，再打开 [PlayFlow](http://127.0.0.1:5173/)。本地前端开发和容器前端共用 5173 端口，二选一。
+健康检查通过后打开 [PlayFlow](http://127.0.0.1:5173/)。[前端代理就绪检查](http://127.0.0.1:5173/api/readyz) 应返回 `ready`。新数据库初始为空，可注册账号并发布第一款游戏。
 
-主 API 位于 `http://localhost:8080`，资源入口位于 `http://127.0.0.1:8081`。访问 `GET /readyz` 检查 API 与 MySQL。启动时 API 自动建表并初始化 MinIO。原包桶保持私有，游戏桶只允许匿名读取指定类型的配套资源。上传、计数和版本清理还需要 RabbitMQ 和 Worker。
+| 应用镜像 | 容器服务 | 用途 |
+| --- | --- | --- |
+| `playflow-frontend:local` | frontend | Nginx 托管 Vue 页面，代理 API、通知流和静态资源 |
+| `playflow-backend:local` | backend、worker | 同一镜像分别运行 Go API 和异步任务进程 |
 
-使用本机 Go 调试时，在 PowerShell 中启动依赖，然后在两个终端分别从仓库根目录运行 API 和 Worker。
+Compose 还会启动 MySQL、Redis、RabbitMQ、MinIO 和游戏资源 Nginx。API 就绪并完成建表后启动 Worker，最后启动前端。使用 `docker compose --env-file backend/.env ps` 查看 8 个服务，使用 `docker compose --env-file backend/.env logs --tail 100 backend worker frontend` 排查启动问题。
+
+- 默认仅绑定本机回环地址。前端、API、游戏资源分别使用 5173、8080、8081 端口。MySQL、Redis、RabbitMQ、管理界面和 MinIO 分别使用 3307、6380、5673、15673、19000。请先停止占用相同端口的其他预览实例。
+- 使用仓库根目录的 `.env` 时可省略 `--env-file backend/.env`。后续执行 `docker compose ps`、`logs`、`down` 等命令时也请使用同一份配置。请勿提交 `.env`。
+- 升级已有部署时，请沿用原来的 JWT 密钥、MinIO 凭证和 Compose 项目名。更换 JWT 密钥会使原有登录令牌失效。数据库、缓存、消息、对象存储和上传文件使用命名卷，停止服务时保留数据请勿加 `-v`。
+- 默认账号、密码和网络设置仅供本机使用。若修改游戏资源域名，设置浏览器可访问的 `GAME_ASSET_ORIGIN`，只含协议、主机和可选端口，不带末尾斜杠。容器启动时将它同时注入前端与后端。游戏资源必须使用独立来源。
+- 已有本地镜像且代码未变时可运行 `docker compose --env-file backend/.env up -d --no-build --pull never --wait --wait-timeout 180`。
+
+## 本机开发
+
+本机直接启动 Go 时，先从 `backend/.env.example` 复制到 `backend/.env`，已有配置请合并。将 `JWT_SECRET` 设为至少 32 字节的随机密钥，设置自己的 MinIO 用户和密码。在仓库根目录启动依赖，然后分别在两个终端运行 API 和 Worker。
 
 ```powershell
 docker compose --env-file backend/.env up -d mysql redis rabbitmq minio game-assets
@@ -34,7 +49,7 @@ npm --prefix frontend ci
 npm --prefix frontend run dev
 ```
 
-浏览器访问 [http://127.0.0.1:5173/](http://127.0.0.1:5173/)。Vite 和容器内的 Nginx 都将 `/api/` 去掉前缀后转给 API，`/static/` 原样转发。游戏始终从单独的资源服务载入。若调整资源地址，请同步设置后端 `GAME_ASSET_ORIGIN` 和前端构建环境的 `VITE_GAME_ORIGIN`，仅填写源站，不带末尾斜杠。Compose 会自动传入该构建参数。
+浏览器访问 [http://127.0.0.1:5173/](http://127.0.0.1:5173/)。Vite 和容器内的 Nginx 都将 `/api/` 去掉前缀后转给 API，`/static/` 原样转发。游戏始终从单独的资源服务载入。本机使用 Vite 时，如调整后端 `GAME_ASSET_ORIGIN`，请同步设置前端的 `VITE_GAME_ORIGIN`。
 
 运行 `npm --prefix frontend test` 检查分页、推荐合并、标签、计数和入口限制。运行 `npm --prefix frontend run build` 做类型检查并生成 `frontend/dist/`，用 `npm --prefix frontend run preview` 预览构建产物。
 

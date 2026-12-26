@@ -1,49 +1,23 @@
-# syntax=docker/dockerfile:1.7
-
-ARG GO_VERSION=1.27.1
-ARG GOPROXY=https://goproxy.cn,direct
-ARG GOSUMDB=sum.golang.google.cn
-
-FROM golang:${GO_VERSION} AS deps
-ARG GOPROXY
-ARG GOSUMDB
-ENV GOPROXY=${GOPROXY} \
-    GOSUMDB=${GOSUMDB}
-
-WORKDIR /src/backend
-
-COPY backend/go.mod backend/go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    go mod download
-
-FROM deps AS source
-COPY backend/ ./
-
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+ARG GOPROXY=https://goproxy.cn|https://proxy.golang.org,direct
 ENV CGO_ENABLED=0
-
-FROM source AS api-build
+COPY backend/go.mod backend/go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY backend/cmd ./cmd
+COPY backend/internal ./internal
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -ldflags="-s -w" -o /out/api ./cmd
+    go build -tags timetzdata -trimpath -ldflags="-s -w" -o /out/api ./cmd && \
+    go build -tags timetzdata -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker
 
-FROM source AS worker-build
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker
-
-FROM alpine:3.21 AS base
-RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -s /sbin/nologin app
+FROM alpine:3.23
 WORKDIR /app
-COPY --from=source /src/backend/configs ./configs
-RUN mkdir -p ./.run/uploads && chown -R app:app /app
+RUN adduser -D -H -s /sbin/nologin app && \
+    mkdir -p .run/uploads && chown -R app:app .run
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/ ./
+COPY backend/configs/config.docker.yaml ./configs/config.yaml
 USER app
-
-FROM base AS api
-COPY --from=api-build /out/api /app/api
 EXPOSE 8080
-ENTRYPOINT ["/app/api"]
-
-FROM base AS worker
-COPY --from=worker-build /out/worker /app/worker
-ENTRYPOINT ["/app/worker"]
+CMD ["/app/api"]

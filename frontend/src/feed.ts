@@ -197,7 +197,9 @@ export async function start() {
   try {
     const result = await api<{ entry_url: string }>('/game/play', { game_id: g.id })
     if (launch !== request || current.value !== g) return
-    entry.value = validateEntry(result.entry_url, import.meta.env.VITE_GAME_ORIGIN || 'http://127.0.0.1:8081')
+    const configured = document.querySelector<HTMLMetaElement>('meta[name="playflow-game-origin"]')?.content
+    const origin = configured?.startsWith('http') ? configured : import.meta.env.VITE_GAME_ORIGIN || 'http://127.0.0.1:8081'
+    entry.value = validateEntry(result.entry_url, origin)
     remember('recent', g.id)
     g.play_count = (g.play_count ?? 0) + 1
   } catch (e) {

@@ -1,26 +1,44 @@
 name: playflow
 
+x-storage: &storage
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER:-playflow-local}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-playflow-local-dev}
+
+x-app: &app
+  <<: *storage
+  MINIO_INTERNAL_ORIGIN: http://minio:9000
+  GAME_ASSET_ORIGIN: ${GAME_ASSET_ORIGIN:-http://127.0.0.1:8081}
+
 services:
   frontend:
-    profiles: [web]
-    build:
-      context: ./frontend
-      args:
-        VITE_GAME_ORIGIN: ${GAME_ASSET_ORIGIN:-http://127.0.0.1:8081}
+    image: playflow-frontend:local
+    pull_policy: never
+    build: ./frontend
+    restart: unless-stopped
+    environment:
+      GAME_ASSET_ORIGIN: ${GAME_ASSET_ORIGIN:-http://127.0.0.1:8081}
     ports:
       - "127.0.0.1:5173:80"
     depends_on:
       backend:
         condition: service_healthy
+        restart: true
+      worker:
+        condition: service_healthy
       game-assets:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1/ && wget -qO /dev/null http://127.0.0.1/api/readyz"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
 
   minio:
     image: coollabsio/minio:latest
+    pull_policy: missing
+    restart: unless-stopped
     command: [server, /data]
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-playflow-local}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-playflow-local-dev}
+    environment: *storage
     ports:
       - "127.0.0.1:19000:9000"
     volumes:
@@ -33,6 +51,12 @@ services:
 
   game-assets:
     image: nginx:1.28-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
     ports:
       - "127.0.0.1:8081:80"
     volumes:
@@ -102,20 +126,18 @@ services:
       start_period: 20s
 
   backend:
+    image: playflow-backend:local
+    pull_policy: never
     build:
       context: .
       dockerfile: backend/Dockerfile
-      target: api
     restart: unless-stopped
-    env_file:
-      - ./backend/.env
     environment:
-      CONFIG_PATH: /app/configs/config.yaml
-      MINIO_INTERNAL_ORIGIN: http://minio:9000
+      <<: *app
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env or use --env-file backend/.env}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
-      - ./backend/configs/config.docker.yaml:/app/configs/config.yaml:ro
       - backend_uploads:/app/.run/uploads
     depends_on:
       minio:
@@ -127,38 +149,26 @@ services:
       rabbitmq:
         condition: service_healthy
     healthcheck:
-      test: [ "CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1" ]
-      interval: 10s
-      timeout: 5s
-      retries: 3
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
   worker:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-      target: worker
+    image: playflow-backend:local
+    pull_policy: never
+    command: ["/app/worker"]
     restart: unless-stopped
-    env_file:
-      - ./backend/.env
-    environment:
-      CONFIG_PATH: /app/configs/config.yaml
-      MINIO_INTERNAL_ORIGIN: http://minio:9000
-    volumes:
-      - ./backend/configs/config.docker.yaml:/app/configs/config.yaml:ro
+    environment: *app
     depends_on:
-      minio:
+      backend:
         condition: service_healthy
-      mysql:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
+        restart: true
     healthcheck:
-      test: [ "CMD-SHELL", "pidof worker || exit 1" ]
-      interval: 15s
-      timeout: 5s
-      retries: 3
+      test: ["CMD", "pidof", "worker"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
 volumes:
   minio_data:
