@@ -38,7 +38,7 @@ npm --prefix frontend run dev
 
 运行 `npm --prefix frontend test` 检查分页、推荐合并、标签、计数和入口限制。运行 `npm --prefix frontend run build` 做类型检查并生成 `frontend/dist/`，用 `npm --prefix frontend run preview` 预览构建产物。
 
-- 首次使用空数据库时，注册后点击“发布游戏”，上传 ZIP、封面，填写名称和简介。超过 5 MiB 的 ZIP 按 5 MiB 串行分片，重新选择相同文件即可续传。更新与切换版本在“我的作品”中操作。
+- 首次使用空数据库时，注册后点击“发布游戏”，上传 ZIP 并填写游戏名称。简介和封面选填，未上传封面时自动使用默认图片。超过 5 MiB 的 ZIP 按 5 MiB 串行分片，重新选择相同文件即可续传。更新与切换版本在“我的作品”中操作。
 - 滚轮、上下键或触摸滑动切换游戏，空格启动。进入游戏后点击右上角退出。浏览阶段按 F 切换全屏。分享链接只含游戏 ID，每次启动重新请求签名地址。
 - 推荐页交替合并小时热榜和最新页，按游戏 ID 去重。热门页左上角可切换小时榜与点赞榜。当前无搜索入口。
 - 登录凭证保存在当前标签页的会话存储中。最近玩过和最近联系过的 ID 按账号保存在本机。私信页列出最近联系人和已关注用户，每个会话从服务器读取最近 50 条消息。后端没有会话列表接口，陌生人来信不能自动出现在列表里。
@@ -51,8 +51,8 @@ npm --prefix frontend run dev
 | --- | --- | --- |
 | 1 | `/game/uploadGame` | multipart 字段 `file` 上传 ZIP。202 返回 `package_id` 和 `UPLOADED` |
 | 2 | `/game/packageStatus` | JSON 传 `package_id`。仅作者可查，等待 `READY`，失败查看 `error_message` |
-| 3 | `/game/uploadCover` | multipart 字段 `file` 上传封面，取得 `cover_url` |
-| 4 | `/game/publish` | JSON 传 `package_id`、`title`、`cover_url` 和可选的 `description`。成功返回游戏 `id`，重复发布返回 409 |
+| 3（可选） | `/game/uploadCover` | 使用自定义封面时，通过 multipart 字段 `file` 上传图片，取得 `cover_url` |
+| 4 | `/game/publish` | JSON 传 `package_id` 和 `title`，可选 `description` 和 `cover_url`。省略或留空 `cover_url` 时使用 `/static/default-cover.jpg`。成功返回游戏 `id`，重复发布返回 409 |
 | 5 | `/feed/listLatest` | JSON 传 `limit`。在 `game_list` 查看游戏卡片，列表不含资源 URL |
 | 6 | `/game/play` | JSON 传 `game_id`，可匿名。返回 `entry_url`、`version`、`expires_in` 和 `game_id` |
 

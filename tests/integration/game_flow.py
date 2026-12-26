@@ -130,6 +130,7 @@ def run():
         code=400,
     )
     api("/game/publish", dict(pub, package_id=bad["package_id"]), a, code=409)
+    api("/game/publish", dict(pub, cover_url="x" * 256), a, code=400)
     api("/game/publish", pub, b, code=404)
 
     def submit(_):
@@ -146,6 +147,7 @@ def run():
         (r.status_code, r.text[:220]) for r in results
     ]
     game = next(r.json() for r in results if r.status_code == 200)
+    assert game["cover_url"] == cover
     assert (
         game["current_version_id"] == second["package_id"]
         and game["status"] == "PUBLISHED"
@@ -315,8 +317,17 @@ def run():
 
     check_history(base, 1, "Ready")
 
+    # 省略封面时，发布和详情都应返回可直接访问的默认图片。
+    other = api("/game/publish", dict(title="Other", **new_package("other game")), a)
+    default_cover = other["cover_url"]
+    assert default_cover == "/static/default-cover.jpg"
+    assert api("/game/getDetail", dict(id=other["id"]))["cover_url"] == default_cover
+    image = conn.get(url + default_cover, timeout=6)
+    assert image.status_code == 200 and image.headers["Content-Type"] == "image/jpeg"
+    assert image.content.startswith(b"\xff\xd8\xff")
+    print("PASS custom cover and default cover")
+
     # 同一作者的另一款游戏也不能作为本游戏的回滚目标。
-    other = api("/game/publish", dict(pub, **new_package("other game")), a)
     api(
         "/game/rollbackVersion",
         dict(ref, target_version_id=other["current_version_id"]),

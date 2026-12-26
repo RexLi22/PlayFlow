@@ -15,6 +15,8 @@ import (
 
 var ErrInvalidGame = errors.New("invalid game")
 
+const DefaultCoverURL = "/static/default-cover.jpg"
+
 type GameService struct {
 	repo     *GameRepo
 	cache    *redis2.Client
@@ -58,10 +60,12 @@ func (gs *GameService) Publish(
 		)
 	}
 
-	if game.CoverURL == "" ||
-		utf8.RuneCountInString(game.CoverURL) > 255 {
+	if game.CoverURL == "" {
+		game.CoverURL = DefaultCoverURL
+	}
+	if utf8.RuneCountInString(game.CoverURL) > 255 {
 		return fmt.Errorf(
-			"%w: cover_url must contain 1 to 255 characters",
+			"%w: cover_url must not exceed 255 characters",
 			ErrInvalidGame,
 		)
 	}

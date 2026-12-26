@@ -2,7 +2,9 @@ package http
 
 import (
 	"context"
+	"embed"
 	"log"
+	"net/http"
 	"playflow/internal/account"
 	"playflow/internal/feed"
 	"playflow/internal/game"
@@ -19,6 +21,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+//go:embed static/default-cover.jpg
+var defaultCover embed.FS
 
 func SetRouter(database *gorm.DB, store *storage.Store,
 	cache *redis2.Client,
@@ -46,6 +51,7 @@ func SetRouter(database *gorm.DB, store *storage.Store,
 	// 只公开头像和封面，分片及游戏包不允许由主站静态路由访问。
 	r.Static("/static/avatars", game.UploadRoot+"/avatars")
 	r.Static("/static/covers", game.UploadRoot+"/covers")
+	r.StaticFileFS(game.DefaultCoverURL, game.DefaultCoverURL, http.FS(defaultCover))
 
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok"})

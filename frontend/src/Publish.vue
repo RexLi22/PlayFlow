@@ -8,6 +8,7 @@ import { date, type Version, type Detail } from './model'
 
 const props = defineProps<{ gameId: number; name: string }>()
 const uploadKey = ref(0)
+const coverInput = ref<HTMLInputElement>()
 const zip = ref<File>(),
   cover = ref<File>(),
   title = ref(''),
@@ -34,14 +35,14 @@ async function list() {
   }
 }
 if (props.gameId) list()
-function choose(e: Event, isZip = false) {
-  const file = (e.target as HTMLInputElement).files?.[0]
+function chooseZip(e: Event) {
   error.value = ''
-  if (isZip) {
-    zip.value = file
-    packageId = 0
-    return
-  }
+  zip.value = (e.target as HTMLInputElement).files?.[0]
+  packageId = 0
+}
+function chooseCover(file?: File) {
+  error.value = ''
+  if (!file && coverInput.value) coverInput.value.value = ''
   URL.revokeObjectURL(preview.value)
   cover.value = file
   preview.value = ''
@@ -75,14 +76,14 @@ async function submit(revert = false) {
     }
     if (!zip.value) throw Error('请选择 ZIP 包')
     if (!game_id) {
-      if (!title.value.trim() || !cover.value) throw Error('请填写名称并选择封面')
-      checkImage(cover.value)
+      if (!title.value.trim()) throw Error('请填写游戏名称')
+      if (cover.value) checkImage(cover.value)
     }
     if (!packageId) packageId = (await upload(zip.value, progress, signal)).package_id
     await waitReady(packageId, progress, signal)
-    if (!game_id && !coverUrl) {
+    if (!game_id && cover.value && !coverUrl) {
       progress('正在上传封面…')
-      coverUrl = (await api<{ cover_url: string }>('/game/uploadCover', fileBody(cover.value!), signal))
+      coverUrl = (await api<{ cover_url: string }>('/game/uploadCover', fileBody(cover.value), signal))
         .cover_url
     }
     signal.throwIfAborted()
@@ -99,7 +100,7 @@ async function submit(revert = false) {
     } else {
       const game = await api<Detail>('/game/publish', {
         package_id: packageId,
-        cover_url: coverUrl,
+        cover_url: coverUrl || undefined,
         title: title.value.trim(),
         description: description.value.trim(),
       })
@@ -149,20 +150,31 @@ async function submit(revert = false) {
           required
           accept=".zip"
           :disabled="busy"
-          @change="choose($event, true)"
+          @change="chooseZip"
         /><small>根目录需有 index.html。大文件中断后重新选择同一文件，可续传已上传的分片。</small></label
       >
       <template v-if="!gameId">
         <label class="field"
-          >封面 · JPG / PNG / WebP，最大 10 MiB<input
+          >封面（可选）· JPG / PNG / WebP，最大 10 MiB<input
+            ref="coverInput"
             type="file"
             class="box"
             accept=".jpg,.jpeg,.png,.webp"
-            required
             :disabled="busy"
-            @change="choose"
+            @change="chooseCover(coverInput?.files?.[0])"
         /></label>
-        <img v-if="preview" class="preview" :src="preview" alt="封面预览" />
+        <div class="row">
+          <img
+            v-if="preview || !cover"
+            class="coverPreview"
+            :src="preview || '/static/default-cover.jpg'"
+            :alt="preview ? '自定义封面预览' : '默认封面预览'"
+          />
+          <button v-if="cover" type="button" class="link" :disabled="busy" @click="chooseCover()">
+            恢复默认封面
+          </button>
+          <small v-else>未上传时使用默认封面</small>
+        </div>
         <label class="field"
           >游戏名称<input
             class="box"
