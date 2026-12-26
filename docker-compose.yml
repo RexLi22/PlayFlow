@@ -134,7 +134,7 @@ services:
     restart: unless-stopped
     environment:
       <<: *app
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env or use --env-file backend/.env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in the project root .env file}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

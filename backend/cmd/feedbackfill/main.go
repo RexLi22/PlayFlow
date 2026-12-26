@@ -13,8 +13,6 @@ import (
 	"playflow/internal/middleware/redis"
 	"playflow/internal/social"
 	"time"
-
-	"github.com/joho/godotenv"
 )
 
 func main() {
@@ -24,8 +22,8 @@ func main() {
 }
 
 func run() error {
-	if err := godotenv.Load(".env"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("load .env: %w", err)
+	if err := config.LoadEnv(); err != nil {
+		return err
 	}
 
 	configPath := os.Getenv("CONFIG_PATH")

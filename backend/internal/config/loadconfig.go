@@ -1,10 +1,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 
+	"github.com/joho/godotenv"
 	"gopkg.in/yaml.v3"
 )
 
@@ -57,6 +59,18 @@ type RabbitMQConfig struct {
 	Port     int    `yaml:"port"`
 	Username string `yaml:"username"`
 	Password string `yaml:"password"`
+}
+
+// LoadEnv 供各命令共用。go -C backend 从 Go 模块目录启动，容器则由 Compose 注入环境变量。
+func LoadEnv() error {
+	path := ".env"
+	if _, err := os.Stat("go.mod"); err == nil {
+		path = "../.env"
+	}
+	if err := godotenv.Load(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("load %s: %w", path, err)
+	}
+	return nil
 }
 
 func LoadConfig(path string) (Config, error) {

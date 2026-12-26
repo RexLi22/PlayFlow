@@ -22,7 +22,7 @@ $env:PLAYFLOW_TEST_PASSWORD = "替换为测试账号密码"
 python tests/integration/game_flow.py
 ```
 
-在当前终端按 `backend/.env` 设置 `MINIO_ROOT_USER`、`MINIO_ROOT_PASSWORD`、`MINIO_INTERNAL_ORIGIN`、`GAME_ASSET_ORIGIN` 后，可启用真实存储与事件重放测试。数据库和 Redis 测试使用 `backend/configs/config.yaml`，先确认它们指向测试环境。
+在当前终端按仓库根目录的 `.env` 设置 `MINIO_ROOT_USER`、`MINIO_ROOT_PASSWORD`、`MINIO_INTERNAL_ORIGIN`、`GAME_ASSET_ORIGIN` 后，可启用真实存储与事件重放测试。数据库和 Redis 测试使用 `backend/configs/config.yaml`，先确认它们指向测试环境。
 
 ```powershell
 $env:PLAYFLOW_STORAGE_TEST = "1"

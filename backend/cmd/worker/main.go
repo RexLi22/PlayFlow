@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -20,7 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/joho/godotenv"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -31,8 +29,8 @@ func main() {
 }
 
 func run() error {
-	if err := godotenv.Load(".env"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("load .env: %w", err)
+	if err := config.LoadEnv(); err != nil {
+		return err
 	}
 
 	configPath := os.Getenv("CONFIG_PATH")

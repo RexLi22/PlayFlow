@@ -4,12 +4,14 @@ Vue 3 前端位于 `frontend/`。Go API 接收已构建的 HTML5 游戏 ZIP，Wo
 
 ## Docker 部署
 
-需要 Docker 和支持 `--wait` 的 Compose v2 或更高版本。首次构建需要联网，无需在宿主机安装 Go 或 Node.js。
+需要 Docker 和 Docker Compose v2 或更高版本。首次构建需要联网，无需在宿主机安装 Go 或 Node.js。
 
-首次启动前，将 `backend/.env.example` 复制为 `backend/.env`，已有配置请保留。将 `JWT_SECRET` 设为至少 32 字节的随机密钥，并配置 MinIO 用户名和密码。在仓库根目录运行以下命令。
+1. 在项目根目录将 `.env.example` 复制为 `.env`，与 `docker-compose.yml` 放在一起。已有配置请直接沿用，避免覆盖。
+2. 在 `.env` 中将 `JWT_SECRET` 设为至少 32 字节的随机密钥，并配置 MinIO 用户名和密码。请勿提交 `.env`。
+3. 在项目根目录运行以下命令，Compose 会自动读取 `.env`。
 
 ```sh
-docker compose --env-file backend/.env up -d --build --wait --wait-timeout 180
+docker compose up -d
 ```
 
 健康检查通过后打开 [PlayFlow](http://127.0.0.1:5173/)。[前端代理就绪检查](http://127.0.0.1:5173/api/readyz) 应返回 `ready`。新数据库初始为空，可注册账号并发布第一款游戏。
@@ -19,20 +21,19 @@ docker compose --env-file backend/.env up -d --build --wait --wait-timeout 180
 | `playflow-frontend:local` | frontend | Nginx 托管 Vue 页面，代理 API、通知流和静态资源 |
 | `playflow-backend:local` | backend、worker | 同一镜像分别运行 Go API 和异步任务进程 |
 
-Compose 还会启动 MySQL、Redis、RabbitMQ、MinIO 和游戏资源 Nginx。API 就绪并完成建表后启动 Worker，最后启动前端。使用 `docker compose --env-file backend/.env ps` 查看 8 个服务，使用 `docker compose --env-file backend/.env logs --tail 100 backend worker frontend` 排查启动问题。
+Compose 还会启动 MySQL、Redis、RabbitMQ、MinIO 和游戏资源 Nginx。API 就绪并完成建表后启动 Worker，最后启动前端。使用 `docker compose ps` 查看 8 个服务，使用 `docker compose logs --tail 100 backend worker frontend` 排查启动问题。
 
 - 默认仅绑定本机回环地址。前端、API、游戏资源分别使用 5173、8080、8081 端口。MySQL、Redis、RabbitMQ、管理界面和 MinIO 分别使用 3307、6380、5673、15673、19000。请先停止占用相同端口的其他预览实例。
-- 使用仓库根目录的 `.env` 时可省略 `--env-file backend/.env`。后续执行 `docker compose ps`、`logs`、`down` 等命令时也请使用同一份配置。请勿提交 `.env`。
+- 本地已有旧版镜像或更新了代码时，执行 `docker compose up -d --build` 重新构建并启动。
 - 升级已有部署时，请沿用原来的 JWT 密钥、MinIO 凭证和 Compose 项目名。更换 JWT 密钥会使原有登录令牌失效。数据库、缓存、消息、对象存储和上传文件使用命名卷，停止服务时保留数据请勿加 `-v`。
 - 默认账号、密码和网络设置仅供本机使用。若修改游戏资源域名，设置浏览器可访问的 `GAME_ASSET_ORIGIN`，只含协议、主机和可选端口，不带末尾斜杠。容器启动时将它同时注入前端与后端。游戏资源必须使用独立来源。
-- 已有本地镜像且代码未变时可运行 `docker compose --env-file backend/.env up -d --no-build --pull never --wait --wait-timeout 180`。
 
 ## 本机开发
 
-本机直接启动 Go 时，先从 `backend/.env.example` 复制到 `backend/.env`，已有配置请合并。将 `JWT_SECRET` 设为至少 32 字节的随机密钥，设置自己的 MinIO 用户和密码。在仓库根目录启动依赖，然后分别在两个终端运行 API 和 Worker。
+本机运行的 API、Worker 和 Feed 回填工具共用项目根目录的 `.env`。按上文配置好文件后，只启动依赖服务，再分别在两个终端从仓库根目录运行 API 和 Worker。若已启动完整容器环境，请先执行 `docker compose down` 释放端口。
 
 ```powershell
-docker compose --env-file backend/.env up -d mysql redis rabbitmq minio game-assets
+docker compose up -d mysql redis rabbitmq minio game-assets
 go -C backend run ./cmd
 # 第二个终端
 go -C backend run ./cmd/worker

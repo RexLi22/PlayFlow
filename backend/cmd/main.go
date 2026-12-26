@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -17,8 +16,6 @@ import (
 	"playflow/internal/worker"
 	"strconv"
 	"time"
-
-	"github.com/joho/godotenv"
 )
 
 func main() {
@@ -29,8 +26,8 @@ func main() {
 }
 
 func run() error {
-	if err := godotenv.Load(".env"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("load .env: %w", err)
+	if err := config2.LoadEnv(); err != nil {
+		return err
 	}
 	if err := auth.ValidateConfig(); err != nil {
 		return err
