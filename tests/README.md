@@ -1,6 +1,6 @@
 # PlayFlow 后端测试
 
-系统性压测见[首轮实测报告](../docs/load-test.md)、[MySQL 连接池对照实验](../docs/mysql-pool-comparison.md)和[复现说明](load/README.md)。
+系统性压测见[压测复现说明](load/README.md)。
 
 在仓库根目录执行
 

@@ -1,10 +1,10 @@
 # PlayFlow 压测复现
 
-[热榜实体缓存对照与混合压测](../../docs/hot-feed-cache.md) · [单接口原始记录](results/hot-cache.jsonl) · [混合流量原始记录](results/hot-cache-mixed.json)
+热榜缓存测试 · [单接口原始记录](results/hot-cache.jsonl) · [混合流量原始记录](results/hot-cache-mixed.json)
 
 复现旧的连接池实验请使用 `e77392f`。当前版本的热榜已复用实体缓存，同一请求的 MySQL 查询量会显著不同。
 
-[实测报告](../../docs/load-test.md) · [单接口采样](results/requests.jsonl) · [混合场景采样](results/mixed.json)
+[单接口采样](results/requests.jsonl) · [混合场景采样](results/mixed.json)
 
 ## 环境
 
@@ -51,7 +51,7 @@ python -u tests/load/run.py --hot
 
 ## MySQL 连接池 A/B/C 对照
 
-[实验报告](../../docs/mysql-pool-comparison.md) · [逐档原始数据](results/mysql-pool.jsonl)
+[逐档原始数据](results/mysql-pool.jsonl)
 
 沿用本文开头的环境和 Python 依赖。请使用空的 `pf-bench-18765` 测试卷，除上述端口外保留本机端口 18766。实验会在临时目录构造 Go 构建覆盖，只在测试 API 中开启回环地址的 DB.Stats 采样服务。直接从仓库根目录运行以下命令即可，无需先跑上一轮基线。
 

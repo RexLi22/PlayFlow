@@ -12,3 +12,4 @@ bin/
 /设计草稿/
 *.pprof
 /dist/
+/docs/
