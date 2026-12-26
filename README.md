@@ -1,6 +1,6 @@
-# PlayFlow 游戏 Feed 后端
+# PlayFlow 游戏 Feed
 
-Go API 接收已构建的 HTML5 游戏 ZIP，Worker 校验并保存资源。发布后，浏览器从独立的 Nginx 服务加载游戏。仓库不包含前端。
+Vue 3 前端位于 `frontend/`。Go API 接收已构建的 HTML5 游戏 ZIP，Worker 校验并保存资源。发布后，浏览器从独立的 Nginx 服务加载游戏。
 
 ## 本地运行
 
@@ -9,6 +9,8 @@ Go API 接收已构建的 HTML5 游戏 ZIP，Worker 校验并保存资源。发�
 ```sh
 docker compose --env-file backend/.env up -d --build
 ```
+
+要一并启动前端，在上述命令的 `up` 前加 `--profile web`，再打开 [PlayFlow](http://127.0.0.1:5173/)。本地前端开发和容器前端共用 5173 端口，二选一。
 
 主 API 位于 `http://localhost:8080`，资源入口位于 `http://127.0.0.1:8081`。访问 `GET /readyz` 检查 API 与 MySQL。启动时 API 自动建表并初始化 MinIO。原包桶保持私有，游戏桶只允许匿名读取指定类型的配套资源。上传、计数和版本清理还需要 RabbitMQ 和 Worker。
 
@@ -22,6 +24,24 @@ go -C backend run ./cmd/worker
 ```
 
 本机 MinIO 端口为 19000。示例凭证和端口仅适用于本地开发。升级时需要同时更新 API、Worker 和 Nginx。API 会在游戏桶策略为空时写入配套资源只读策略，发现其他策略则停止启动，避免覆盖自定义配置。
+
+## 前端开发
+
+启动 API、Worker 和依赖后，使用 Node.js 24 在根目录运行以下命令。
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run dev
+```
+
+浏览器访问 [http://127.0.0.1:5173/](http://127.0.0.1:5173/)。Vite 和容器内的 Nginx 都将 `/api/` 去掉前缀后转给 API，`/static/` 原样转发。游戏始终从单独的资源服务载入。若调整资源地址，请同步设置后端 `GAME_ASSET_ORIGIN` 和前端构建环境的 `VITE_GAME_ORIGIN`，仅填写源站，不带末尾斜杠。Compose 会自动传入该构建参数。
+
+运行 `npm --prefix frontend test` 检查分页、推荐合并、标签、计数和入口限制。运行 `npm --prefix frontend run build` 做类型检查并生成 `frontend/dist/`，用 `npm --prefix frontend run preview` 预览构建产物。
+
+- 首次使用空数据库时，注册后点击“发布游戏”，上传 ZIP、封面，填写名称和简介。超过 5 MiB 的 ZIP 按 5 MiB 串行分片，重新选择相同文件即可续传。更新与切换版本在“我的作品”中操作。
+- 滚轮、上下键或触摸滑动切换游戏，空格启动。进入游戏后点击右上角退出。浏览阶段按 F 切换全屏。分享链接只含游戏 ID，每次启动重新请求签名地址。
+- 推荐页交替合并小时热榜和最新页，按游戏 ID 去重。热门页左上角可切换小时榜与点赞榜。当前无搜索入口。
+- 登录凭证保存在当前标签页的会话存储中。最近玩过和最近联系过的 ID 按账号保存在本机。私信页列出最近联系人和已关注用户，每个会话从服务器读取最近 50 条消息。后端没有会话列表接口，陌生人来信不能自动出现在列表里。
 
 ## 上传、发布和启动
 

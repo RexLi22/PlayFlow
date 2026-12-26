@@ -1,6 +1,20 @@
 name: playflow
 
 services:
+  frontend:
+    profiles: [web]
+    build:
+      context: ./frontend
+      args:
+        VITE_GAME_ORIGIN: ${GAME_ASSET_ORIGIN:-http://127.0.0.1:8081}
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+      game-assets:
+        condition: service_started
+
   minio:
     image: coollabsio/minio:latest
     command: [server, /data]

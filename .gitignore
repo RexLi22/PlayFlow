@@ -9,4 +9,5 @@ bin/
 .env.*
 !.env.example
 /学习记录.md
+/设计草稿/
 *.pprof
